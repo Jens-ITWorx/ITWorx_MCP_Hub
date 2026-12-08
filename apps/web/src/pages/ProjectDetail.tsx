@@ -172,7 +172,7 @@ export function ProjectDetail({ path, navigate, api }: { path: string; navigate:
   }));
 
   return <div className="resource-stack">
-    <Breadcrumbs path={path} navigate={navigate}/>
+    <Breadcrumbs path={path} navigate={navigate} current={detail.name}/>
     <section className="panel resource-page">
       <p className="eyebrow">Project workspace</p><h2>{detail.name}</h2>
       <p className="muted">{detail.description || "Scoped inspection for this project. Reads are bounded by project and environment context."}</p>

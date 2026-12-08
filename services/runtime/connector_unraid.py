@@ -71,15 +71,15 @@ def build_server() -> MCPServer[Any]:
         return connector_context(request_headers(context), projects, signing_key=signing_key)
 
     @server.tool(name="unraid.host.status", structured_output=True)
-    async def host_status(context: Context[Any, Any]) -> dict[str, Any]:
+    def host_status(context: Context[Any, Any]) -> dict[str, Any]:
         return connector.host_status(current(context))
 
     @server.tool(name="unraid.project.summary", structured_output=True)
-    async def project_summary(context: Context[Any, Any]) -> dict[str, Any]:
+    def project_summary(context: Context[Any, Any]) -> dict[str, Any]:
         return connector.project_summary(current(context))
 
     @server.tool(name="unraid.storage.list", structured_output=True)
-    async def storage_list(
+    def storage_list(
         context: Context[Any, Any], limit: int = 25, cursor: str | None = None
     ) -> dict[str, Any]:
         return connector.storage_list(
@@ -87,7 +87,7 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="unraid.container.list", structured_output=True)
-    async def container_list(
+    def container_list(
         context: Context[Any, Any],
         state: str | None = None,
         limit: int = 25,
@@ -98,15 +98,15 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="unraid.container.inspect", structured_output=True)
-    async def container_inspect(containerRef: str, context: Context[Any, Any]) -> dict[str, Any]:
+    def container_inspect(containerRef: str, context: Context[Any, Any]) -> dict[str, Any]:
         return connector.container_inspect(current(context), containerRef)
 
     @server.tool(name="unraid.container.health", structured_output=True)
-    async def container_health(containerRef: str, context: Context[Any, Any]) -> dict[str, Any]:
+    def container_health(containerRef: str, context: Context[Any, Any]) -> dict[str, Any]:
         return connector.container_health(current(context), containerRef)
 
     @server.tool(name="unraid.container.logs", structured_output=True)
-    async def container_logs(
+    def container_logs(
         containerRef: str,
         context: Context[Any, Any],
         tail: int = 200,
@@ -122,7 +122,7 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="unraid.network.list", structured_output=True)
-    async def network_list(
+    def network_list(
         context: Context[Any, Any], limit: int = 25, cursor: str | None = None
     ) -> dict[str, Any]:
         return connector.network_list(

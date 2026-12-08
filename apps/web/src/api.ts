@@ -2,12 +2,56 @@ import type { CatalogPreview, ClientActionResult, ClientOnboardingResult, Client
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number) { super(status === 401 ? "Your management session has expired." : "The control API is unavailable."); this.name = "ApiError"; this.status = status; }
+  constructor(status: number, detail?: string) { super(apiErrorMessage(status, detail)); this.name = "ApiError"; this.status = status; }
 }
-async function postJson<T>(path: string, body: unknown, csrfToken: string | null): Promise<T> { if (!csrfToken) throw new ApiError(403); const response = await fetch(path, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", "Content-Type": "application/json", "X-CSRF-Token": csrfToken }, body: JSON.stringify(body) }); if (!response.ok) throw new ApiError(response.status); return (await response.json()) as T; }
+function apiErrorMessage(status: number, detail?: string): string {
+  if (status === 401) return "Your management session has expired.";
+  if (status === 403) return "Your current account is not permitted to perform this action.";
+  if (status >= 400 && status < 500) return detail ? detail : `The request was rejected (${status}).`;
+  return "The control API is unavailable.";
+}
+const MAX_DETAIL_LENGTH = 300;
+/** Extract a short, human-readable FastAPI `detail` from a 4xx body. Bodies
+ * are data only: we take plain strings, never markup, and cap the length. */
+export function errorDetail(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const detail = (body as { detail?: unknown }).detail;
+  let text: string | undefined;
+  if (typeof detail === "string") text = detail;
+  else if (Array.isArray(detail)) {
+    const messages = detail.map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const msg = (item as { msg?: unknown }).msg;
+      if (typeof msg !== "string") return null;
+      const loc = (item as { loc?: unknown }).loc;
+      const field = Array.isArray(loc) ? loc.filter((part) => typeof part === "string" && part !== "body" && part !== "query").join(".") : "";
+      return field ? `${field}: ${msg}` : msg;
+    }).filter((value): value is string => Boolean(value));
+    text = messages.length ? messages.join("; ") : undefined;
+  } else if (detail && typeof detail === "object" && typeof (detail as { message?: unknown }).message === "string") text = (detail as { message: string }).message;
+  const trimmed = text?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > MAX_DETAIL_LENGTH ? `${trimmed.slice(0, MAX_DETAIL_LENGTH - 1)}…` : trimmed;
+}
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+/** Register a callback for any 401 seen by the API client; returns an unsubscribe function. */
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => { unauthorizedListeners.delete(listener); };
+}
+async function failure(response: Response): Promise<ApiError> {
+  if (response.status === 401) unauthorizedListeners.forEach((listener) => { try { listener(); } catch { /* listeners must not mask the API error */ } });
+  let detail: string | undefined;
+  if (response.status >= 400 && response.status < 500 && response.status !== 401 && response.status !== 403) {
+    try { detail = errorDetail(await response.json()); } catch { detail = undefined; }
+  }
+  return new ApiError(response.status, detail);
+}
+async function postJson<T>(path: string, body: unknown, csrfToken: string | null): Promise<T> { if (!csrfToken) throw new ApiError(403); const response = await fetch(path, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", "Content-Type": "application/json", "X-CSRF-Token": csrfToken }, body: JSON.stringify(body) }); if (!response.ok) throw await failure(response); return (await response.json()) as T; }
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" } });
-  if (!response.ok) throw new ApiError(response.status);
+  if (!response.ok) throw await failure(response);
   return (await response.json()) as T;
 }
 export async function logoutSession(): Promise<void> {
@@ -19,7 +63,7 @@ export async function logoutSession(): Promise<void> {
     credentials: "same-origin",
     headers: { Accept: "application/json", "X-CSRF-Token": csrfToken },
   });
-  if (!response.ok) throw new ApiError(response.status);
+  if (!response.ok) throw await failure(response);
 }
 export function createApiClient(): ManagementApiClient { let csrfToken: string | null = null; return {
   session: async () => { const raw = await getJson<{ authenticated: boolean; csrf_token?: string; session?: { subject: string; client_id: string | null; kind: string; roles: string[]; expires_at: string } }>("/auth/session"); csrfToken = raw.csrf_token ?? null; return { authenticated: raw.authenticated, csrf_token: raw.csrf_token, session: raw.session ? { subject: raw.session.subject, clientId: raw.session.client_id, kind: raw.session.kind as "management_user" | "machine_client", roles: raw.session.roles as ManagementRole[], expiresAt: raw.session.expires_at } : undefined }; },
@@ -32,9 +76,11 @@ export function createApiClient(): ManagementApiClient { let csrfToken: string |
   toolDefinition: (canonicalName) => getJson<ToolDefinition>(`/api/tool-definitions/${encodeURIComponent(canonicalName)}`),
   invokeTool: (input) => postJson<ToolInvocationResult>("/api/tools/invoke", input, csrfToken),
   operationsSummary: () => getJson<OperationsSummary>("/api/operations/summary"),
+  platformReadiness: () => postJson<import("./platform-operations").PlatformReadinessSnapshot>("/api/operations/appops-readiness", {}, csrfToken),
+  releaseProgress: () => getJson<import("./platform-operations").ReleaseProgressSnapshot>("/api/operations/release-progress"),
   runOperationsCheck: () => postJson<OperationsCheck>("/api/operations/check", {}, csrfToken),
-  previewCatalog: (input) => postJson<CatalogPreview>("/api/catalog/preview", input, csrfToken),
-  applyCatalog: (input) => postJson<ClientActionResult>("/api/catalog/apply", input, csrfToken),
+  previewCatalog: (input) => postJson<CatalogPreview>(`/api/catalog/projects/${encodeURIComponent(input.project)}/preview`, {}, csrfToken),
+  applyCatalog: (input) => postJson<ClientActionResult>(`/api/catalog/projects/${encodeURIComponent(input.project)}/apply`, { planHash: input.planHash }, csrfToken),
   clientAction: async (id, action) => { await postJson(`/api/client-management/${encodeURIComponent(id)}/${action}`, {}, csrfToken); return { accepted: true, message: `Client ${action} completed.` }; },
   createClient: (input: { name: string; project: string; environment: string; kind: OnboardingClientKind }) => postJson<ClientOnboardingResult>("/api/client-management", input, csrfToken),
   generatedConfig: async (id) => {

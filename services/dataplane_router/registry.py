@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
@@ -31,61 +31,71 @@ class StaticAliasSource:
 
 
 @dataclass(frozen=True)
-class _CacheEntry:
-    record: AliasRecord
+class _Snapshot:
+    records: Mapping[str, AliasRecord]
     expires_at: float
 
 
 class AliasRegistry:
+    """Resolve aliases from one snapshot of the source, refreshed at most once per TTL.
+
+    Every lookup, including one for an alias that does not exist, is answered from
+    the same snapshot, so an unknown slug no longer costs a full source read. A new
+    or removed alias, and a changed binding, becomes visible within the TTL, the
+    same bound that already applied to a cached alias. Bindings are still checked
+    per caller on every request by the proxy; nothing here decides authorization.
+    """
+
     def __init__(self, source: AliasStateSource, *, settings: RouterSettings | None = None) -> None:
         self.source = source
         self.settings = settings or RouterSettings()
-        self._entries: dict[tuple[str, EnvironmentName], _CacheEntry] = {}
+        self._snapshot: _Snapshot | None = None
         self._lock = threading.RLock()
+        self._refresh_lock = threading.Lock()
+
+    def _read_source(self) -> dict[str, AliasRecord]:
+        records: dict[str, AliasRecord] = {}
+        for record in self.source.aliases():
+            records.setdefault(record.alias, record)
+        return records
+
+    def _current(self) -> Mapping[str, AliasRecord]:
+        with self._lock:
+            snapshot = self._snapshot
+        if snapshot is not None and snapshot.expires_at > time.monotonic():
+            return snapshot.records
+        # One reader refreshes; concurrent lookups wait for that read instead of
+        # each issuing their own.
+        with self._refresh_lock:
+            with self._lock:
+                snapshot = self._snapshot
+            if snapshot is not None and snapshot.expires_at > time.monotonic():
+                return snapshot.records
+            records = self._read_source()
+            with self._lock:
+                self._snapshot = _Snapshot(
+                    records, time.monotonic() + self.settings.alias_cache_ttl_seconds
+                )
+            return records
 
     def resolve(self, project_slug: str, environment: EnvironmentName) -> AliasRecord | None:
-        key = (project_slug, environment)
-        now = time.monotonic()
-        with self._lock:
-            cached = self._entries.get(key)
-            if cached is not None and cached.expires_at > now:
-                return cached.record
-        found = next(
-            (
-                record
-                for record in self.source.aliases()
-                if record.alias == f"/mcp/{project_slug}/{environment}"
-            ),
-            None,
-        )
-        if found is not None:
-            with self._lock:
-                self._entries[key] = _CacheEntry(found, now + self.settings.alias_cache_ttl_seconds)
-        return found
+        return self._current().get(f"/mcp/{project_slug}/{environment}")
 
     def invalidate(self, *, project_slug: str | None = None, client_id: UUID | None = None) -> None:
+        # Any invalidation drops the whole snapshot; the next lookup reads the source.
         with self._lock:
-            if project_slug is None and client_id is None:
-                self._entries.clear()
-                return
-            keys = list(self._entries)
-            for key in keys:
-                entry = self._entries[key]
-                project_match = project_slug is None or entry.record.project_slug == project_slug
-                client_match = client_id is None or any(
-                    binding.client_id == client_id for binding in entry.record.bindings
-                )
-                if project_match and client_match:
-                    self._entries.pop(key, None)
+            self._snapshot = None
 
     def health(self) -> dict[str, int | str]:
+        with self._lock:
+            snapshot = self._snapshot
+        fresh = snapshot is not None and snapshot.expires_at > time.monotonic()
         try:
-            registered = len(tuple(self.source.aliases()))
+            registered = len(snapshot.records) if fresh and snapshot else len(self._read_source())
         except Exception:
             registered = 0
-        with self._lock:
-            return {
-                "status": "ready" if registered else "not-ready",
-                "registered_aliases": registered,
-                "cached_aliases": len(self._entries),
-            }
+        return {
+            "status": "ready" if registered else "not-ready",
+            "registered_aliases": registered,
+            "cached_aliases": len(snapshot.records) if fresh and snapshot else 0,
+        }

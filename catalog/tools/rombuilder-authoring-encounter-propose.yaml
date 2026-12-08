@@ -1,0 +1,169 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Encounter Proposal",
+    "slug": "rombuilder-authoring-encounter-propose"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.authoring.encounter.propose",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Create one unapproved typed encounter draft through ROMbuilder semantic validation. Source paths, shell/build controls and force semantics are not caller-controlled.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "additionalProperties": false,
+          "properties": {
+            "changeType": {
+              "$ref": "#/$defs/ChangeType"
+            },
+            "title": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "summary": {
+              "$ref": "#/$defs/OptionalText"
+            },
+            "regionId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "mapId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "targetId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "before": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EncounterRecord"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "updates": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EncounterRecord"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "changeType",
+            "title",
+            "regionId",
+            "mapId",
+            "targetId"
+          ],
+          "title": "EncounterAuthoringRequest",
+          "type": "object"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "$defs": {
+        "BoundedText": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ChangeType": {
+          "enum": [
+            "add",
+            "update",
+            "move",
+            "delete"
+          ],
+          "type": "string"
+        },
+        "EncounterRate": {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "EncounterRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "species": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "method": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "level": {
+              "$ref": "#/$defs/TrainerLevel"
+            },
+            "levelRange": {
+              "items": {
+                "$ref": "#/$defs/TrainerLevel"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "title": "Levelrange",
+              "type": "array"
+            },
+            "rate": {
+              "$ref": "#/$defs/EncounterRate"
+            },
+            "condition": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "tableType": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "slot": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "encounterRate": {
+              "$ref": "#/$defs/EncounterRate"
+            }
+          },
+          "title": "EncounterRecord",
+          "type": "object"
+        },
+        "NonNegative": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "OptionalText": {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "TrainerLevel": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 20000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
@@ -89,6 +90,42 @@ class AuthFixture(unittest.TestCase):
                 state=expired_query["state"][0],
                 now=self.now,
             )
+
+    def test_abandoned_logins_and_expired_sessions_do_not_accumulate(self) -> None:
+        from services.control_api.auth import bff as bff_module
+
+        mapper = PrincipalMapper(role_group_map=self.settings.role_group_map)
+        bff = BFFService(self.settings, self.provider, principal_mapper=mapper.map_claims)
+        for _ in range(5):
+            bff.begin_login(now=self.now - timedelta(minutes=11))
+        self.assertEqual(len(bff._pending), 5)
+        bff.begin_login(now=self.now)
+        self.assertEqual(len(bff._pending), 1)
+
+        with patch.object(bff_module, "_MAX_PENDING_LOGINS", 3):
+            urls = [bff.begin_login(now=self.now) for _ in range(4)]
+        self.assertEqual(len(bff._pending), 3)
+        evicted = parse_qs(urlparse(urls[0]).query)
+        with self.assertRaises(InvalidState):
+            bff.complete_login(
+                code=self.fake.authorize(urls[0]), state=evicted["state"][0], now=self.now
+            )
+        newest = parse_qs(urlparse(urls[-1]).query)
+        session = bff.complete_login(
+            code=self.fake.authorize(urls[-1]), state=newest["state"][0], now=self.now
+        )
+        self.assertEqual(len(bff.sessions._records), 1)
+
+        later = self.now + timedelta(seconds=self.settings.session_ttl_seconds + 1)
+        with self.assertRaises(SessionExpired):
+            bff.sessions.get(session.value, now=later)
+        url = bff.begin_login(now=self.now)
+        bff.complete_login(
+            code=self.fake.authorize(url),
+            state=parse_qs(urlparse(url).query)["state"][0],
+            now=self.now,
+        )
+        self.assertEqual(len(bff.sessions._records), 1)
 
     def test_bad_signature_issuer_audience_expiry_and_key_rotation(self) -> None:
         valid = self.fake.issue_machine_token("machine-one", now=self.now)

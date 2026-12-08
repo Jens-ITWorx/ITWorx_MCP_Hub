@@ -189,22 +189,39 @@ def _reconcile_once(
     desired, required_tools = _desired_state(client, catalog_root)
     server = client.ensure_virtual_server(desired)
 
-    # ContextForge v1.0.6 may return camelCase association fields. Re-apply the
-    # exact desired state and verify the server-facing tools endpoint rather than
-    # trusting the shape of a successful update response.
-    client._request(  # noqa: SLF001 - fixed server, exact catalog-derived associations
-        "PUT",
-        f"/servers/{server.external_id}",
-        json_body={
-            "name": desired.name,
-            "description": desired.description,
-            "associated_tools": list(desired.associated_tool_ids),
-            "associated_prompts": list(desired.associated_prompt_ids),
-            "visibility": desired.visibility,
-        },
-    )
+    def reapply() -> None:
+        client._request(  # noqa: SLF001 - fixed server, exact catalog-derived associations
+            "PUT",
+            f"/servers/{server.external_id}",
+            json_body={
+                "name": desired.name,
+                "description": desired.description,
+                "associated_tools": list(desired.associated_tool_ids),
+                "associated_prompts": list(desired.associated_prompt_ids),
+                "visibility": desired.visibility,
+            },
+        )
 
+    # ContextForge v1.0.6 may return association fields in a shape the handle does
+    # not parse. Re-apply the exact desired state unless the handle already shows
+    # every association, and always verify the server-facing tools endpoint; a
+    # read-back mismatch is re-applied once before it fails.
+    handle_matches = (
+        getattr(server, "name", None) == desired.name
+        and getattr(server, "associated_tool_ids", None) == desired.associated_tool_ids
+        and getattr(server, "associated_prompt_ids", None) == desired.associated_prompt_ids
+        and getattr(server, "visibility", None) == desired.visibility
+    )
+    if not handle_matches:
+        reapply()
     live_tools = _live_server_tools(client, server.external_id)
+    if (
+        handle_matches
+        and tuple(sorted(str(item.get("id", "")) for item in live_tools if item.get("id")))
+        != desired.associated_tool_ids
+    ):
+        reapply()
+        live_tools = _live_server_tools(client, server.external_id)
     live_ids = tuple(sorted(str(item.get("id", "")) for item in live_tools if item.get("id")))
     live_names = {_published_tool_name(item) for item in live_tools if _published_tool_name(item)}
     if live_ids != desired.associated_tool_ids:

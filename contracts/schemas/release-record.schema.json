@@ -65,6 +65,83 @@
         }
       }
     },
+    "phaseObservations": {
+      "description": "Optional source-bound, structured observations for CI, promotion, and runtime. The projection never accepts free-form details or logs.",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "ci": { "$ref": "#/$defs/phaseObservation" },
+        "promotion": { "$ref": "#/$defs/phaseObservation" },
+        "runtime": { "$ref": "#/$defs/phaseObservation" }
+      }
+    },
     "notes": { "type": "string" }
+  },
+  "$defs": {
+    "phaseObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "observedAt",
+        "sourceRevision",
+        "jobId",
+        "blocker",
+        "owner",
+        "nextAction"
+      ],
+      "properties": {
+        "state": { "enum": ["pending", "running", "passed", "failed", "unknown"] },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "sourceRevision": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "jobId": {
+          "type": ["string", "null"],
+          "pattern": "^(?:[0-9]{1,20}|job-[a-f0-9]{12,64}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$"
+        },
+        "blocker": {
+          "enum": [
+            "NONE",
+            "CI_PENDING",
+            "CI_RUNNING",
+            "CI_FAILED",
+            "PROMOTION_PENDING",
+            "PROMOTION_RUNNING",
+            "PROMOTION_FAILED",
+            "RUNTIME_PENDING",
+            "RUNTIME_RUNNING",
+            "RUNTIME_FAILED",
+            "SOURCE_MISMATCH",
+            "EVIDENCE_STALE",
+            "EVIDENCE_INVALID",
+            "EVIDENCE_UNAVAILABLE",
+            "IMAGE_SOURCE_MISMATCH",
+            "IMAGE_PROVENANCE_UNAVAILABLE",
+            "DEPLOYED_REVISION_CONFLICT",
+            "DEPLOYED_REVISION_MISMATCH",
+            "DEPLOYED_REVISION_UNAVAILABLE",
+            "RUNTIME_HEALTH_UNVERIFIED"
+          ]
+        },
+        "owner": { "enum": ["NONE", "CI", "RELEASE", "RUNTIME", "OPERATOR"] },
+        "nextAction": {
+          "enum": [
+            "NONE",
+            "RECORD_SOURCE_COMMIT",
+            "RECORD_CI_RESULT",
+            "WAIT_FOR_CI",
+            "INVESTIGATE_CI",
+            "VERIFY_IMAGE_PROVENANCE",
+            "RECORD_PROMOTION_RESULT",
+            "WAIT_FOR_PROMOTION",
+            "INVESTIGATE_PROMOTION",
+            "VERIFY_RUNTIME",
+            "WAIT_FOR_RUNTIME",
+            "INVESTIGATE_RUNTIME",
+            "RENDER_FRESH_RECORD"
+          ]
+        }
+      }
+    }
   }
 }

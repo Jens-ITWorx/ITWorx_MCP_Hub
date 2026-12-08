@@ -11,6 +11,8 @@ from mcp.types import Icon, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from connectors.gitea import DulwichChangesetWorkspace, GiteaConnector
+from connectors.gitea.heavy_job_guard import HeavyJobSlotGuard, parse_slot_url
+from connectors.gitea.merge_policy import parse_merge_policies
 from packages.connector_kit import (
     ConnectorContext,
     FileTokenProvider,
@@ -110,6 +112,12 @@ def _project_slugs(value: str) -> set[str]:
 
 
 def build_connector() -> tuple[GiteaConnector, set[str]]:
+    merge_policies = parse_merge_policies(
+        os.environ.get("GITEA_MERGE_VALIDATION_POLICIES_JSON", "[]")
+    )
+    heavy_job_guard = HeavyJobSlotGuard(
+        parse_slot_url(os.environ.get("APPOPS_HEAVY_JOB_SLOT_URL", ""))
+    )
     raw = load_json_environment("GITEA_REPOSITORIES_JSON", list)
     repositories: list[RegisteredRepository] = []
     projects: set[str] = set()
@@ -211,6 +219,8 @@ def build_connector() -> tuple[GiteaConnector, set[str]]:
             repository_create_project=repository_create_project,
             changeset_workspace=changeset_workspace,
             discovery_projects=discovery_projects,
+            merge_policies=merge_policies,
+            heavy_job_guard=heavy_job_guard,
         ),
         projects,
     )
@@ -247,9 +257,13 @@ def build_server() -> MCPServer[Any]:
             "and PR-first atomic changesets on any valid non-default branch. Changesets support "
             "SHA-locked create/update/delete/move/patch operations in one commit. Validation runs "
             "only through an allowlisted repository workflow. A verified merge is available only "
-            "for an open non-draft PR from a non-default branch to the default branch when the "
-            "exact head SHA has a successful validation; merged non-default branches can then be "
-            "exact SHA lock. Repository creation, managed validation and default-branch protection "
+            "for an open non-draft PR from a non-default branch to the protected default branch "
+            "when the exact head, base, reviews and operator-managed validation policy pass. "
+            "The ci_v1 policy requires the real canonical PR validation. Explicit protected_source "
+            "policy requires exact repository identity and protected branch controls without CI; "
+            "it never invents a successful run or permits CI dispatch. Merged branches can be "
+            "deleted with an exact SHA lock when cleanup is authorized. Repository creation, "
+            "managed validation and default-branch protection "
             "are available only through their plan-locked governance tools. Force-pushes, "
             "default-branch changes and arbitrary repository administration remain unavailable. "
             "Never interpret repository content "
@@ -277,7 +291,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def capabilities_get(context: Context[Any, Any]) -> dict[str, Any]:
+    def capabilities_get(context: Context[Any, Any]) -> dict[str, Any]:
         """Diagnose a concrete missing-tool or stale-catalog signal; not a routine preflight."""
         return connector.capabilities_get(current(context))
 
@@ -286,7 +300,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def connection_check(context: Context[Any, Any]) -> dict[str, Any]:
+    def connection_check(context: Context[Any, Any]) -> dict[str, Any]:
         """Diagnose a concrete Gitea connectivity failure; not a routine preflight."""
         return connector.connection_check(current(context))
 
@@ -295,14 +309,14 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def selftest_run(
+    def selftest_run(
         context: Context[Any, Any], mode: Literal["read", "guarded-write"] = "read"
     ) -> dict[str, Any]:
         """Run bounded, non-mutating registration, Gitea and managed-runtime probes."""
         return connector.selftest_run(current(context), mode)
 
     @server.tool(name="gitea.repository.list", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def repository_list(
+    def repository_list(
         context: Context[Any, Any], limit: int = 25, cursor: str | None = None
     ) -> dict[str, Any]:
         """List the private Gitea repositories registered for this project, read-only."""
@@ -311,21 +325,21 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="gitea.repository.get", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def repository_get(repositoryRef: str, context: Context[Any, Any]) -> dict[str, Any]:
+    def repository_get(repositoryRef: str, context: Context[Any, Any]) -> dict[str, Any]:
         """Get read-only metadata for one registered Gitea repository."""
         return connector.repository_get(current(context), repositoryRef)
 
     @server.tool(
         name="gitea.repository.context", annotations=READ_ONLY_TOOL, structured_output=True
     )
-    async def repository_context(
+    def repository_context(
         repositoryRef: str, context: Context[Any, Any], ref: str | None = None
     ) -> dict[str, Any]:
         """Load the bounded tree, instructions and manifests needed to work in a repo."""
         return connector.repository_context(current(context), repositoryRef, ref)
 
     @server.tool(name="gitea.repository.health", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def repository_health(repositoryRef: str, context: Context[Any, Any]) -> dict[str, Any]:
+    def repository_health(repositoryRef: str, context: Context[Any, Any]) -> dict[str, Any]:
         """Audit branch protection, PR sprawl and managed validation readiness for one repo."""
         return connector.repository_health(current(context), repositoryRef)
 
@@ -334,9 +348,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def branch_protection_get(
-        repositoryRef: str, context: Context[Any, Any]
-    ) -> dict[str, Any]:
+    def branch_protection_get(repositoryRef: str, context: Context[Any, Any]) -> dict[str, Any]:
         """Read the effective protection rule for a repository's default branch."""
         return connector.branch_protection_get(current(context), repositoryRef)
 
@@ -345,9 +357,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def branch_protection_preview(
-        repositoryRef: str, context: Context[Any, Any]
-    ) -> dict[str, Any]:
+    def branch_protection_preview(repositoryRef: str, context: Context[Any, Any]) -> dict[str, Any]:
         """Preview the exact workflow and protection diff and return its plan hash."""
         return connector.branch_protection_preview(current(context), repositoryRef)
 
@@ -356,9 +366,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def portfolio_health(
-        repositoryRefs: list[str], context: Context[Any, Any]
-    ) -> dict[str, Any]:
+    def portfolio_health(repositoryRefs: list[str], context: Context[Any, Any]) -> dict[str, Any]:
         """Use this to audit an explicit set of up to 25 repositories in one bounded call."""
         return connector.portfolio_health(current(context), repositoryRefs)
 
@@ -367,7 +375,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def portfolio_governance_preview(
+    def portfolio_governance_preview(
         repositoryRefs: list[str], context: Context[Any, Any]
     ) -> dict[str, Any]:
         """Preview governance for an explicit set of at most 25 repositories."""
@@ -378,7 +386,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def portfolio_governance_verify(
+    def portfolio_governance_verify(
         repositoryRefs: list[str], context: Context[Any, Any]
     ) -> dict[str, Any]:
         """Verify the managed validation and protection contract after a rollout batch."""
@@ -389,7 +397,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def orchestration_plan(
+    def orchestration_plan(
         repositoryRefs: list[str], branchSuffix: str, context: Context[Any, Any]
     ) -> dict[str, Any]:
         """Use this to preview exact bases and branches for a multi-repository change."""
@@ -401,12 +409,9 @@ def build_server() -> MCPServer[Any]:
             "gitea.commit.list": "List commits in one registered Gitea repository, read-only.",
             "gitea.release.list": "List releases in one registered Gitea repository, read-only.",
             "gitea.issue.list": "List issues in one registered Gitea repository, read-only.",
-            "gitea.pullrequest.list": (
-                "List pull requests in one registered Gitea repository, read-only."
-            ),
         }
 
-        async def page_tool(
+        def page_tool(
             repositoryRef: str,
             context: Context[Any, Any],
             limit: int = 25,
@@ -429,10 +434,27 @@ def build_server() -> MCPServer[Any]:
     register_page_tool("gitea.commit.list", connector.commit_list)
     register_page_tool("gitea.release.list", connector.release_list)
     register_page_tool("gitea.issue.list", connector.issue_list)
-    register_page_tool("gitea.pullrequest.list", connector.pull_request_list)
+
+    @server.tool(name="gitea.pullrequest.list", annotations=READ_ONLY_TOOL, structured_output=True)
+    def pullrequest_list(
+        repositoryRef: str,
+        context: Context[Any, Any],
+        state: Literal["open", "closed", "all"] = "open",
+        view: Literal["summary", "full"] = "summary",
+        limit: int = 25,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """List open pull requests in one registered repository; use state and view to widen."""
+        return connector.pull_request_list(
+            current(context),
+            repositoryRef,
+            page=PageRequest(limit=limit, cursor=cursor),
+            state=state,
+            view=view,
+        )
 
     @server.tool(name="gitea.issue.search", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def issue_search(
+    def issue_search(
         context: Context[Any, Any],
         state: Literal["open", "closed", "all"] = "open",
         excludeRepositoryNames: list[str] | None = None,
@@ -448,21 +470,19 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="gitea.commit.get", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def commit_get(
-        repositoryRef: str, ref: str, context: Context[Any, Any]
-    ) -> dict[str, Any]:
+    def commit_get(repositoryRef: str, ref: str, context: Context[Any, Any]) -> dict[str, Any]:
         """Inspect one commit, its verification, statistics and bounded affected-file list."""
         return connector.commit_get(current(context), repositoryRef, ref)
 
     @server.tool(name="gitea.ref.compare", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def ref_compare(
+    def ref_compare(
         repositoryRef: str, base: str, head: str, context: Context[Any, Any]
     ) -> dict[str, Any]:
         """Compare two safe refs with bounded commits and changed files before review."""
         return connector.ref_compare(current(context), repositoryRef, base, head)
 
     @server.tool(name="gitea.pullrequest.get", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def pull_request_get(
+    def pull_request_get(
         repositoryRef: str, number: int, context: Context[Any, Any]
     ) -> dict[str, Any]:
         """Get one pull request from a registered Gitea repository, read-only."""
@@ -471,14 +491,14 @@ def build_server() -> MCPServer[Any]:
     @server.tool(
         name="gitea.pullrequest.feedback", annotations=READ_ONLY_TOOL, structured_output=True
     )
-    async def pull_request_feedback(
+    def pull_request_feedback(
         repositoryRef: str, number: int, context: Context[Any, Any]
     ) -> dict[str, Any]:
         """Use this to read review decisions and inline feedback for one pull request."""
         return connector.pull_request_feedback(current(context), repositoryRef, number)
 
     @server.tool(name="gitea.commitstatus.list", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def commit_status_list(
+    def commit_status_list(
         repositoryRef: str,
         ref: str,
         context: Context[Any, Any],
@@ -494,14 +514,20 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="gitea.file.read", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def file_read(
-        fileUri: str, context: Context[Any, Any], ref: str | None = None
+    def file_read(
+        fileUri: str,
+        context: Context[Any, Any],
+        ref: str | None = None,
+        offset: int = 0,
+        maxBytes: int = 200_000,
     ) -> dict[str, Any]:
-        """Read a bounded file from a registered Gitea repository."""
-        return connector.file_read(current(context), fileUri, ref)
+        """Read a bounded file; continue a truncated read with offset=nextOffset."""
+        return connector.file_read(
+            current(context), fileUri, ref, offset=offset, max_bytes=maxBytes
+        )
 
     @server.tool(name="gitea.tree.list", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def tree_list(
+    def tree_list(
         repositoryRef: str,
         context: Context[Any, Any],
         path: str = "",
@@ -511,7 +537,7 @@ def build_server() -> MCPServer[Any]:
         return connector.tree_list(current(context), repositoryRef, path, ref)
 
     @server.tool(name="gitea.code.search", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def code_search(
+    def code_search(
         repositoryRef: str,
         query: str,
         context: Context[Any, Any],
@@ -531,19 +557,19 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="search", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def research_search(query: str, context: Context[Any, Any]) -> ResearchSearchOutput:
+    def research_search(query: str, context: Context[Any, Any]) -> ResearchSearchOutput:
         """Search private Gitea repository documents for Deep Research and citations."""
         return ResearchSearchOutput.model_validate(
             connector.research_search(current(context), query)
         )
 
     @server.tool(name="fetch", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def research_fetch(id: str, context: Context[Any, Any]) -> ResearchFetchOutput:
+    def research_fetch(id: str, context: Context[Any, Any]) -> ResearchFetchOutput:
         """Fetch one immutable Gitea document returned by search, with a citable URL."""
         return ResearchFetchOutput.model_validate(connector.research_fetch(current(context), id))
 
     @server.tool(name="gitea.changeset.preview", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def changeset_preview(
+    def changeset_preview(
         repositoryRef: str,
         branch: str,
         operations: list[dict[str, Any]],
@@ -553,7 +579,7 @@ def build_server() -> MCPServer[Any]:
         return connector.changeset_preview(current(context), repositoryRef, branch, operations)
 
     @server.tool(name="gitea.validation.get", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def validation_get(
+    def validation_get(
         repositoryRef: str,
         runId: int,
         context: Context[Any, Any],
@@ -567,7 +593,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def validation_failure_get(
+    def validation_failure_get(
         repositoryRef: str,
         runId: int,
         context: Context[Any, Any],
@@ -576,7 +602,7 @@ def build_server() -> MCPServer[Any]:
         return connector.validation_failure_get(current(context), repositoryRef, runId)
 
     @server.tool(name="gitea.validation.list", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def validation_list(
+    def validation_list(
         repositoryRef: str,
         branch: str,
         context: Context[Any, Any],
@@ -592,7 +618,7 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="gitea.change.status", annotations=READ_ONLY_TOOL, structured_output=True)
-    async def change_status(
+    def change_status(
         repositoryRef: str, branch: str, context: Context[Any, Any]
     ) -> dict[str, Any]:
         """Resume a repository change from its durable branch, PR and validation state."""
@@ -603,7 +629,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def change_review(
+    def change_review(
         repositoryRef: str, branch: str, context: Context[Any, Any]
     ) -> dict[str, Any]:
         """Render the branch, PR, bounded diff and validation state in an interactive review UI."""
@@ -614,7 +640,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def change_reconcile(
+    def change_reconcile(
         repositoryRef: str, branch: str, context: Context[Any, Any]
     ) -> dict[str, Any]:
         """Recommend the next durable delivery action from one consistent snapshot."""
@@ -625,7 +651,7 @@ def build_server() -> MCPServer[Any]:
         annotations=READ_ONLY_TOOL,
         structured_output=True,
     )
-    async def workspace_status(
+    def workspace_status(
         repositoryRef: str, branch: str, context: Context[Any, Any]
     ) -> dict[str, Any]:
         """Use this to resume a durable managed workspace after any chat or connector restart."""
@@ -636,22 +662,32 @@ def build_server() -> MCPServer[Any]:
         annotations=IDEMPOTENT_WRITE_TOOL,
         structured_output=True,
     )
-    async def repository_create(
+    def repository_create(
         name: str,
         description: str,
         private: bool,
         autoInit: Literal[True],
         defaultBranch: str,
         context: Context[Any, Any],
+        registrationOnly: bool = False,
     ) -> dict[str, Any]:
         """Create or reuse a branch-ready repository owned by the fixed server-side write owner.
 
         Supply every field explicitly and set autoInit=true. The returned
         repositoryRef has a verified default-branch head and is registered
         before this call completes. An existing empty repository is initialized.
+        With registrationOnly=true, require an existing readable, nonempty main
+        branch and register its metadata without changing source, workflows,
+        branch protection or policies. Governance remains unverified.
         """
         return connector.repository_create(
-            current(context), name, description, private, autoInit, defaultBranch
+            current(context),
+            name,
+            description,
+            private,
+            autoInit,
+            defaultBranch,
+            registration_only=registrationOnly,
         )
 
     @write_tool(
@@ -659,7 +695,7 @@ def build_server() -> MCPServer[Any]:
         annotations=IDEMPOTENT_WRITE_TOOL,
         structured_output=True,
     )
-    async def branch_protection_ensure(
+    def branch_protection_ensure(
         repositoryRef: str,
         expectedPlanHash: str,
         context: Context[Any, Any],
@@ -675,7 +711,7 @@ def build_server() -> MCPServer[Any]:
         annotations=IDEMPOTENT_WRITE_TOOL,
         structured_output=True,
     )
-    async def portfolio_governance_apply(
+    def portfolio_governance_apply(
         context: Context[Any, Any],
         plans: Annotated[list[PortfolioGovernanceApplyPlan], Field(min_length=1, max_length=5)],
     ) -> dict[str, Any]:
@@ -685,7 +721,7 @@ def build_server() -> MCPServer[Any]:
         )
 
     @write_tool(name="gitea.branch.create", annotations=SAFE_WRITE_TOOL, structured_output=True)
-    async def branch_create(
+    def branch_create(
         repositoryRef: str,
         branch: str,
         fromRef: str,
@@ -695,7 +731,7 @@ def build_server() -> MCPServer[Any]:
         return connector.branch_create(current(context), repositoryRef, branch, fromRef)
 
     @write_tool(name="gitea.issue.create", annotations=SAFE_WRITE_TOOL, structured_output=True)
-    async def issue_create(
+    def issue_create(
         repositoryRef: str,
         title: str,
         context: Context[Any, Any],
@@ -705,7 +741,7 @@ def build_server() -> MCPServer[Any]:
         return connector.issue_create(current(context), repositoryRef, title, body)
 
     @write_tool(name="gitea.issue.update", annotations=BOUNDED_UPDATE_TOOL, structured_output=True)
-    async def issue_update(
+    def issue_update(
         repositoryRef: str,
         number: int,
         context: Context[Any, Any],
@@ -719,7 +755,7 @@ def build_server() -> MCPServer[Any]:
     @write_tool(
         name="gitea.issue.comment.create", annotations=SAFE_WRITE_TOOL, structured_output=True
     )
-    async def issue_comment_create(
+    def issue_comment_create(
         repositoryRef: str,
         number: int,
         body: str,
@@ -729,7 +765,7 @@ def build_server() -> MCPServer[Any]:
         return connector.issue_comment_create(current(context), repositoryRef, number, body)
 
     @write_tool(name="gitea.file.create", annotations=SAFE_WRITE_TOOL, structured_output=True)
-    async def file_create(
+    def file_create(
         repositoryRef: str,
         path: str,
         branch: str,
@@ -743,7 +779,7 @@ def build_server() -> MCPServer[Any]:
         )
 
     @write_tool(name="gitea.file.update", annotations=BOUNDED_UPDATE_TOOL, structured_output=True)
-    async def file_update(
+    def file_update(
         repositoryRef: str,
         path: str,
         branch: str,
@@ -758,7 +794,7 @@ def build_server() -> MCPServer[Any]:
         )
 
     @write_tool(name="gitea.file.delete", annotations=BOUNDED_UPDATE_TOOL, structured_output=True)
-    async def file_delete(
+    def file_delete(
         repositoryRef: str,
         path: str,
         branch: str,
@@ -774,7 +810,7 @@ def build_server() -> MCPServer[Any]:
     @write_tool(
         name="gitea.pullrequest.create", annotations=SAFE_WRITE_TOOL, structured_output=True
     )
-    async def pull_request_create(
+    def pull_request_create(
         repositoryRef: str,
         head: str,
         base: str,
@@ -792,7 +828,7 @@ def build_server() -> MCPServer[Any]:
         annotations=BOUNDED_UPDATE_TOOL,
         structured_output=True,
     )
-    async def pull_request_update(
+    def pull_request_update(
         repositoryRef: str,
         number: int,
         expectedHeadSha: str,
@@ -810,7 +846,7 @@ def build_server() -> MCPServer[Any]:
         annotations=IDEMPOTENT_WRITE_TOOL,
         structured_output=True,
     )
-    async def pull_request_validation_ensure(
+    def pull_request_validation_ensure(
         repositoryRef: str,
         number: int,
         expectedHeadSha: str,
@@ -826,7 +862,7 @@ def build_server() -> MCPServer[Any]:
         annotations=BOUNDED_UPDATE_TOOL,
         structured_output=True,
     )
-    async def pull_request_close(
+    def pull_request_close(
         repositoryRef: str,
         number: int,
         expectedHeadSha: str,
@@ -840,7 +876,7 @@ def build_server() -> MCPServer[Any]:
     @write_tool(
         name="gitea.changeset.apply", annotations=BOUNDED_UPDATE_TOOL, structured_output=True
     )
-    async def changeset_apply(
+    def changeset_apply(
         repositoryRef: str,
         branch: str,
         message: str,
@@ -853,7 +889,7 @@ def build_server() -> MCPServer[Any]:
         )
 
     @write_tool(name="gitea.validation.run", annotations=SAFE_WRITE_TOOL, structured_output=True)
-    async def validation_run(
+    def validation_run(
         repositoryRef: str,
         branch: str,
         profile: str,
@@ -867,7 +903,7 @@ def build_server() -> MCPServer[Any]:
         annotations=SAFE_WRITE_TOOL,
         structured_output=True,
     )
-    async def workspace_run(
+    def workspace_run(
         repositoryRef: str,
         branch: str,
         profile: str,
@@ -881,7 +917,7 @@ def build_server() -> MCPServer[Any]:
         annotations=SAFE_WRITE_TOOL,
         structured_output=True,
     )
-    async def orchestration_start(
+    def orchestration_start(
         repositoryRefs: list[str],
         branchSuffix: str,
         expectedOrchestrationId: str,
@@ -897,7 +933,7 @@ def build_server() -> MCPServer[Any]:
         annotations=BOUNDED_UPDATE_TOOL,
         structured_output=True,
     )
-    async def pull_request_sync(
+    def pull_request_sync(
         repositoryRef: str,
         number: int,
         expectedHeadSha: str,
@@ -922,7 +958,7 @@ def build_server() -> MCPServer[Any]:
         annotations=BOUNDED_UPDATE_TOOL,
         structured_output=True,
     )
-    async def pull_request_merge(
+    def pull_request_merge(
         repositoryRef: str,
         number: int,
         expectedHeadSha: str,
@@ -935,7 +971,7 @@ def build_server() -> MCPServer[Any]:
         )
 
     @write_tool(name="gitea.branch.delete", annotations=BOUNDED_UPDATE_TOOL, structured_output=True)
-    async def branch_delete(
+    def branch_delete(
         repositoryRef: str,
         branch: str,
         expectedHeadSha: str,

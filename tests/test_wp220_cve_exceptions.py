@@ -89,6 +89,27 @@ def test_rejected_exception_still_fails() -> None:
     assert any("not 'approved'" in e for e in errors)
 
 
+def test_retired_exception_keeps_its_history_but_covers_nothing() -> None:
+    scan = _scan({"package": "pkg", "cves": ["CVE-2026-1"], "severity": "HIGH"})
+    retired = _exception(approvalStatus="retired")
+    retired.update(retiredOn="2026-10-22", retirementReason="no running image is bound")
+    errors = check(scan, {"exceptions": [retired]}, None, TODAY)
+    assert any("'retired'" in e and "not 'approved'" in e for e in errors)
+
+
+def test_real_registry_retires_every_august_exception() -> None:
+    doc = json.loads(
+        (ROOT / "docs" / "09-release" / "cve-exceptions.json").read_text(encoding="utf-8")
+    )
+    august = [entry for entry in doc["exceptions"] if entry["scanDate"].startswith("2026-08")]
+    assert len(august) == 23
+    for entry in august:
+        assert entry["approvalStatus"] == "retired"
+        assert entry["retiredOn"] == "2026-10-22"
+        assert entry["retirementReason"]
+        assert entry["riskOwner"] and entry["approver"]
+
+
 def test_fully_approved_current_exception_passes() -> None:
     scan = _scan({"package": "pkg", "cves": ["CVE-2026-1"], "severity": "HIGH"})
     exceptions = {"exceptions": [_exception()]}

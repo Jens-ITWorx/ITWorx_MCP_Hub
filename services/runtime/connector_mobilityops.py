@@ -60,11 +60,11 @@ def build_server() -> MCPServer[Any]:
         return connector_context(request_headers(context), projects, signing_key=signing_key)
 
     @server.tool(name="mobilityops.operations.summary", structured_output=True)
-    async def operations_summary(context: Context[Any, Any]) -> dict[str, Any]:
+    def operations_summary(context: Context[Any, Any]) -> dict[str, Any]:
         return connector.operations_summary(current(context))
 
     @server.tool(name="mobilityops.attention.list", structured_output=True)
-    async def attention_list(
+    def attention_list(
         context: Context[Any, Any],
         minimum_severity: str = "medium",
         date: str | None = None,
@@ -75,11 +75,11 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="mobilityops.vehicle.get", structured_output=True)
-    async def vehicle_get(vehicleRef: str, context: Context[Any, Any]) -> dict[str, Any]:
+    def vehicle_get(vehicleRef: str, context: Context[Any, Any]) -> dict[str, Any]:
         return connector.vehicle_get(current(context), vehicleRef)
 
     @server.tool(name="mobilityops.knowledge.search", structured_output=True)
-    async def knowledge_search(
+    def knowledge_search(
         question: str,
         context: Context[Any, Any],
         max_sources: int = 4,

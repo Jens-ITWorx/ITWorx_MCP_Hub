@@ -19,6 +19,8 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .text_window import utf8_window
+
 
 class GiteaError(RuntimeError):
     """Stable connector error that never contains credentials or raw headers."""
@@ -534,9 +536,12 @@ class GiteaClient:
             raise GiteaError("GITEA_INVALID_RESPONSE", "Gitea returned invalid JSON") from exc
 
     def repository(self, repository: RegisteredRepository) -> dict[str, Any]:
-        return cast(
-            dict[str, Any], self._request(self._path("repos", repository.owner, repository.name))
-        )
+        return self.repository_by_name(repository.owner, repository.name)
+
+    def repository_by_name(self, owner: str, name: str) -> dict[str, Any]:
+        """Read one repository by its exact owner/name (used for operator policy probes)."""
+
+        return cast(dict[str, Any], self._request(self._path("repos", owner, name)))
 
     def authenticated_user(self) -> dict[str, Any]:
         return cast(dict[str, Any], self._request(self._path("user")))
@@ -734,12 +739,12 @@ class GiteaClient:
         )
 
     def pull_requests(
-        self, repository: RegisteredRepository, page: int, limit: int
+        self, repository: RegisteredRepository, page: int, limit: int, *, state: str = "all"
     ) -> list[dict[str, Any]]:
         return self._as_list(
             self._request(
                 self._path("repos", repository.owner, repository.name, "pulls"),
-                {"page": page, "limit": limit, "state": "all"},
+                {"page": page, "limit": limit, "state": state},
             )
         )
 
@@ -1430,3 +1435,58 @@ def decode_file_payload(payload: Mapping[str, Any], max_bytes: int) -> tuple[str
         ) from exc
     truncated = len(raw) > max_bytes
     return raw[:max_bytes].decode("utf-8", errors="replace"), truncated, str(payload.get("sha", ""))
+
+
+def decode_file_window(
+    payload: Mapping[str, Any], offset: int, max_bytes: int
+) -> tuple[str, int | None, int, str]:
+    """Decode a Gitea contents payload and return one byte window of it."""
+
+    encoded = payload.get("content")
+    if not isinstance(encoded, str):
+        raise GiteaError("GITEA_INVALID_RESPONSE", "Gitea file response has no content")
+    try:
+        raw = base64.b64decode(encoded.encode("ascii"), validate=False)
+    except (ValueError, UnicodeEncodeError) as exc:
+        raise GiteaError(
+            "GITEA_INVALID_RESPONSE", "Gitea file content is not valid base64"
+        ) from exc
+    try:
+        text, next_offset = utf8_window(raw, offset, max_bytes)
+    except ValueError as exc:
+        raise GiteaError("GITEA_FILE_WINDOW_INVALID", str(exc)) from exc
+    return text, next_offset, len(raw), str(payload.get("sha", ""))
+
+
+_TERMINAL_COMMIT_STATES = frozenset({"success", "failure", "error", "warning", "skipped"})
+_UNKNOWN_STATUS_TIME = datetime.min.replace(tzinfo=UTC)
+
+
+def commit_status_order(item: Mapping[str, Any]) -> tuple[datetime, int, int]:
+    """Order commit statuses by creation instant, then Gitea's monotonic row id.
+
+    Gitea reports every state change of an Actions job as a new status row, and
+    rows created in the same second are not returned in a guaranteed order.
+    Only when neither instant nor id separates two rows does a terminal state
+    rank above a non-terminal one (issue #235).
+    """
+
+    try:
+        created = datetime.fromisoformat(str(item.get("created_at") or ""))
+    except ValueError:
+        created = _UNKNOWN_STATUS_TIME
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    raw_id = item.get("id")
+    status_id = raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else -1
+    terminal = int(str(item.get("status") or "").casefold() in _TERMINAL_COMMIT_STATES)
+    return created, status_id, terminal
+
+
+def latest_commit_status(
+    statuses: list[dict[str, Any]], status_context: str
+) -> dict[str, Any] | None:
+    """Return the newest status for one exact context, independent of API order."""
+
+    matching = [item for item in statuses if item.get("context") == status_context]
+    return max(matching, key=commit_status_order) if matching else None

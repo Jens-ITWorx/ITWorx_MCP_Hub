@@ -97,3 +97,41 @@
   .tool-result .panel-heading { align-items: stretch; flex-direction: column; }
   .tool-result .panel-heading > .button { align-self: flex-start; min-height: 40px; }
 }
+
+/* List-page scope filters (project / environment). */
+.scope-filters { display: flex; gap: 12px; align-items: flex-end; }
+.scope-filters select { min-width: 150px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface-0); color: var(--paper); padding: 10px 11px; font-size: 13px; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.scope-filters select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px #00b0fe33; outline: none; }
+.scope-filters select:disabled { opacity: .6; }
+
+/* Action feedback sits at the top of the resource panel. */
+.resource-feedback-region:empty { display: none; }
+.resource-feedback-region { margin-top: 14px; }
+.resource-feedback { display: grid; gap: 8px; }
+.resource-feedback-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.config-preview { margin: 0; max-height: 220px; overflow: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface-0); color: var(--paper); font: 12px/1.5 var(--font-mono); white-space: pre; }
+
+/* Policy simulator type-to-filter tool picker. */
+.tool-picker { position: relative; display: grid; gap: 6px; align-content: start; }
+.tool-picker > label { color: var(--ink-dim); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+.tool-picker-list { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; margin: 4px 0 0; padding: 4px; list-style: none; max-height: min(50vh, 320px); overflow-y: auto; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-1); box-shadow: 0 12px 28px #0006; }
+.tool-picker-option { display: grid; gap: 2px; padding: 9px 10px; border-radius: 3px; cursor: pointer; color: var(--paper); font-size: 12.5px; overflow-wrap: anywhere; }
+.tool-picker-option small { color: var(--ink-faint); font-size: 11px; }
+.tool-picker-option-active, .tool-picker-option:hover { background: var(--surface-2); }
+.tool-picker-option[aria-selected="true"] strong { color: var(--accent); }
+.tool-picker-empty { padding: 9px 10px; color: var(--ink-faint); font-size: 12px; }
+
+/* Dashboard "N more" hint next to View all. */
+.panel-link-group { display: inline-flex; align-items: center; gap: 10px; }
+.more-count { color: var(--ink-faint); font: 11px/1.4 var(--font-mono); }
+
+.account-facts { margin: 10px 0 20px; }
+
+@media (max-width: 840px) {
+  .scope-filters { display: grid; grid-template-columns: 1fr 1fr; }
+  .scope-filters select { width: 100%; min-width: 0; min-height: 44px; }
+  .tool-picker-option { min-height: 44px; align-content: center; }
+}
+@media (max-width: 520px) {
+  .scope-filters { grid-template-columns: 1fr; }
+}

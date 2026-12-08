@@ -23,8 +23,10 @@ export interface DashboardSnapshot {
 export interface ApiClient { session(): Promise<SessionInfo>; dashboard(): Promise<DashboardSnapshot>; }
 export type ResourceKind = "projects" | "servers" | "tools" | "connectors" | "clients" | "policies" | "audit";
 export interface PageQuery { filter: string; cursor?: string; limit: number; project?: string; environment?: string; }
-export interface PageInfo { nextCursor?: string; total: number; }
-export interface ResourceRecord { id: string; name: string; status: Health; summary: string; project?: string; environment?: string; risk?: string; decision?: string; traceId?: string; canonicalName?: string; onboardingStage?: string; }
+export interface PageInfo { nextCursor?: string; total: number; /** Audit only: the server-side row cap (latest 1000 events) was reached. */ capped?: boolean; }
+export interface ResourceRecord { id: string; name: string; status: Health; summary: string; project?: string; environment?: string; risk?: string; decision?: string; traceId?: string; canonicalName?: string; onboardingStage?: string;
+  /** Audit rows only: ISO-8601 UTC event time, tool, raw outcome ("success", "denied", "error", …) and client display name. */
+  occurredAt?: string; tool?: string | null; outcome?: string; client?: string | null; }
 export interface ResourcePage { kind: ResourceKind; generatedAt: string; rows: ResourceRecord[]; page: PageInfo; }
 export type PolicyDecision = "allow" | "allow_with_preview" | "allow_with_approval" | "allow_if_conditions" | "enforce" | "deny" | "deny_and_alert";
 export interface PolicyTraceStep { phase: string; rule: string | null; matched: boolean; reason: string; }
@@ -43,7 +45,7 @@ export interface ToolDefinition { canonicalName: string; description: string; re
 export interface ToolInvocationResult { ok: boolean; traceId: string; tool: string; content?: Array<{ type?: string; text?: string }>; structuredContent?: unknown; warnings?: string[]; error?: { code: string; message: string }; }
 export interface OperationsSummary { generatedAt: string; backup: DashboardSnapshot["backup"]; audit24h: { success: number; denied: number; error: number; rate_limited: number }; auditTruncated: boolean; trend: Array<{ hour: string; success: number; denied: number; error: number; rate_limited: number }>; alerts: Array<{ severity: "info" | "warning"; code: string; message: string }>; }
 export interface OperationsCheck { generatedAt: string; healthy: boolean; connectors: Record<string, { reachable: boolean; status: string; detail: string; connectorRefs?: Array<{ id: string; name: string }>; connectorRefsTruncated?: boolean }>; }
-export interface CatalogPreview { valid: boolean; changes: string[]; errors: string[]; }
+export interface CatalogPreview { valid: boolean; changes: string[]; errors: string[]; planHash?: string; scope?: "project"; }
 export interface ClientActionResult { accepted: boolean; message: string; }
 export type OnboardingClientKind = "native-2026" | "compatibility-2025" | "stdio-bridge" | "inspector";
 export interface GeneratedClientConfig {
@@ -104,9 +106,11 @@ export interface ManagementApiClient extends ApiClient {
   toolDefinition(canonicalName: string): Promise<ToolDefinition>;
   invokeTool(input: { project: string; environment: string; tool: string; arguments: Record<string, unknown> }): Promise<ToolInvocationResult>;
   operationsSummary(): Promise<OperationsSummary>;
+  platformReadiness?(): Promise<import("./platform-operations").PlatformReadinessSnapshot>;
+  releaseProgress?(): Promise<import("./platform-operations").ReleaseProgressSnapshot>;
   runOperationsCheck(): Promise<OperationsCheck>;
   previewCatalog(input: { project: string }): Promise<CatalogPreview>;
-  applyCatalog(input: { project: string }): Promise<ClientActionResult>;
+  applyCatalog(input: { project: string; planHash?: string }): Promise<ClientActionResult>;
   clientAction(id: string, action: "disable" | "revoke"): Promise<ClientActionResult>;
   createClient(input: { name: string; project: string; environment: string; kind: OnboardingClientKind }): Promise<ClientOnboardingResult>;
   generatedConfig(id: string): Promise<GeneratedClientConfig>;
@@ -122,5 +126,5 @@ export function routeTitle(pathname: string): string {
   if (route === "/") return "Overview";
   if (route.startsWith("/projects/")) return "Project detail";
   if (route.startsWith("/connectors/")) return "Connector detail";
-  return ({ "/projects": "Projects", "/servers": "MCP Servers", "/tools": "Catalog", "/connectors": "Connectors", "/clients": "Clients", "/policies": "Policies", "/operations": "Operations", "/audit": "Audit", "/settings": "Platform" } as Record<string, string>)[route] ?? "Not found";
+  return ({ "/projects": "Projects", "/servers": "MCP Servers", "/tools": "Catalog", "/connectors": "Connectors", "/clients": "Clients", "/policies": "Policies", "/operations": "Operations", "/audit": "Audit", "/settings": "Account" } as Record<string, string>)[route] ?? "Not found";
 }

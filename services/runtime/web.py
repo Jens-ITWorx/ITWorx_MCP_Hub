@@ -27,6 +27,8 @@ _RESPONSE_ALLOWED = frozenset(
         "x-trace-id",
     }
 )
+_IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
+_REVALIDATE_CACHE = "no-cache"
 _MCP_RESOURCE_PATH = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$")
 
 
@@ -36,6 +38,7 @@ def build_app() -> FastAPI:
     static_root = Path(os.environ.get("HUB_WEB_ROOT", "/opt/hub/web-dist")).resolve()
     if not (static_root / "index.html").is_file():
         raise ValueError("built Hub web assets are unavailable")
+    assets_root = static_root / "assets"
     oauth_metadata = OAuthMetadataSettings.from_environment()
 
     @asynccontextmanager
@@ -78,7 +81,7 @@ def build_app() -> FastAPI:
 
     @app.get("/version")
     def version() -> dict[str, str]:
-        return {"version": os.environ.get("HUB_RELEASE_VERSION", "1.0.0-rc")}
+        return {"version": os.environ.get("HUB_RELEASE_VERSION", "1.0.0")}
 
     def protected_resource(resource_path: str) -> dict[str, object]:
         if not _MCP_RESOURCE_PATH.fullmatch(resource_path):
@@ -134,7 +137,14 @@ def build_app() -> FastAPI:
             candidate = static_root / "index.html"
         if not candidate.is_file():
             candidate = static_root / "index.html"
-        return FileResponse(candidate)
+        # Vite emits content-hashed files under assets/, so they never change
+        # in place; everything else (index.html, the SPA fallback, favicon)
+        # must be revalidated so a new release is picked up immediately.
+        if assets_root in candidate.parents:
+            cache_control = _IMMUTABLE_CACHE
+        else:
+            cache_control = _REVALIDATE_CACHE
+        return FileResponse(candidate, headers={"Cache-Control": cache_control})
 
     return app
 

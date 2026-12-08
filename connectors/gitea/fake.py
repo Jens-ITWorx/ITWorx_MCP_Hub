@@ -412,7 +412,9 @@ class FakeGiteaServer:
                 }
                 self._pulls.append(created_pull)
                 return self._json(201, created_pull, request)
-            return self._paged(self._pulls, query, request)
+            state = query.get("state", ["open"])[0]
+            selected = [pull for pull in self._pulls if state in {"all", pull.get("state")}]
+            return self._paged(selected, query, request)
         if parts[2] == "pulls" and len(parts) == 4 and parts[3] == "7":
             if request.method == "PATCH":
                 self._pulls[0].update(

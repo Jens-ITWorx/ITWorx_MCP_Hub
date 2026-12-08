@@ -16,7 +16,7 @@ from services.control_api.persistence import create_engine_from_url, session_fac
 
 from .common import hub_database_url, run_asgi
 from .state_sync import reconcile_runtime_state
-from .synthetic_monitor import GiteaSyntheticMonitor
+from .synthetic_monitor import AppOpsSyntheticMonitor, GiteaSyntheticMonitor
 
 
 class WorkerState:
@@ -46,6 +46,8 @@ def _safe_error_detail(exc: Exception) -> str:
         reason = "connector-preflight"
     elif "public surface reconciliation did not pass" in message:
         reason = "public-surface-readback"
+    elif "appops capability parity" in message:
+        reason = "appops-capability-parity"
     else:
         reason = type(exc).__name__
     return f"runtime-reconciliation:{reason}"
@@ -56,12 +58,15 @@ def _sync_once(
     sessions: Any,
     catalog_root: Path,
     monitor: GiteaSyntheticMonitor,
+    appops_monitor: AppOpsSyntheticMonitor | None = None,
 ) -> None:
     reconcile_runtime_state(client, sessions, catalog_root, os.environ["HUB_OIDC_ISSUER"])
     surface = reconcile_gitea_public_surface(client, catalog_root)
     if surface.get("status") != "pass":
         raise RuntimeError("Gitea public surface reconciliation did not pass")
     monitor.probe()
+    if appops_monitor is not None and appops_monitor.probe()["status"] != "healthy":
+        raise RuntimeError("AppOps capability parity is not verified")
 
 
 def build_app() -> FastAPI:
@@ -70,13 +75,16 @@ def build_app() -> FastAPI:
     sessions = session_factory(engine)
     contextforge = ContextForgeClient(ContextForgeSettings.from_env())
     monitor = GiteaSyntheticMonitor(catalog_root)
+    appops_monitor = AppOpsSyntheticMonitor()
     state = WorkerState()
 
     async def reconcile_forever() -> None:
         while True:
             try:
-                await asyncio.to_thread(_sync_once, contextforge, sessions, catalog_root, monitor)
-                state.set(True, "runtime state, gateways and Gitea synthetic checks passed")
+                await asyncio.to_thread(
+                    _sync_once, contextforge, sessions, catalog_root, monitor, appops_monitor
+                )
+                state.set(True, "runtime state, gateways and connector synthetic checks passed")
             except Exception as exc:
                 state.set(False, _safe_error_detail(exc))
             await asyncio.sleep(30)

@@ -50,6 +50,7 @@ def test_prior_recipe_receipt_identity_accepts_only_git_lf_or_crlf_checkout() ->
 def _containerfile_fixture() -> bytes:
     return (
         b"FROM base\n"
+        b"COPY --chown=10001:10001 package.json package-lock.json ./\n"
         b'RUN if [ "$ENABLE_RUST" = "true" ]; then \\\n    dnf upgrade -y; fi\n'
         b"RUN set -euo pipefail \\\n    && dnf install -y python3.12\n"
         b"RUN microdnf upgrade -y \\\n    && microdnf install -y python3.12\n"
@@ -60,6 +61,23 @@ def _containerfile_fixture() -> bytes:
         + recipe.INSTALL_END.encode("utf-8")
         + b"COPY source /app\n"
     )
+
+
+def test_frontend_lock_inputs_are_readable_by_the_inherited_node_builder_user() -> None:
+    source = _containerfile_fixture()
+    transformed = recipe.transform_containerfile(source, expected_hash=_hash(source))
+    assert (
+        b"COPY --chown=10001:10001 --chmod=0644 package.json package-lock.json ./\n" in transformed
+    )
+    assert b"COPY --chown=10001:10001 package.json package-lock.json ./\n" not in transformed
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_frontend_package_copy_anchor_drift_denies_transformation(count: int) -> None:
+    anchor = b"COPY --chown=10001:10001 package.json package-lock.json ./\n"
+    source = _containerfile_fixture().replace(anchor, anchor * count)
+    with pytest.raises(recipe.CandidateRecipeError, match="frontend package-copy anchor"):
+        recipe.transform_containerfile(source, expected_hash=_hash(source))
 
 
 def _source_fixture(tmp_path: Path, containerfile: bytes) -> tuple[Path, dict[str, str]]:
@@ -120,6 +138,32 @@ def test_candidate_lock_exports_are_hash_complete_and_exclude_build_tools() -> N
     assert "pip==26.2.1" in build_tools
 
 
+@pytest.mark.parametrize(
+    ("package", "current", "vulnerable"),
+    [
+        ("dnspython", "2.9.2", "2.9.1"),
+        ("msgpack", "1.2.4", "1.2.1"),
+        ("oauthlib", "4.0.1", "4.0.0"),
+    ],
+)
+def test_candidate_rejects_reintroduced_vulnerable_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str, current: str, vulnerable: str
+) -> None:
+    production = (LOCK_DIR / "production-requirements.lock").read_text(encoding="utf-8")
+    assert production.count(f"{package}=={current} ") == 1
+    lock_dir = tmp_path / "locks"
+    _copy_candidate_locks(lock_dir)
+    altered = lock_dir / "production-requirements.lock"
+    altered.write_text(
+        production.replace(f"{package}=={current} ", f"{package}=={vulnerable} "), encoding="utf-8"
+    )
+    monkeypatch.setattr(recipe, "LOCK_DIR", lock_dir)
+    with pytest.raises(
+        recipe.CandidateRecipeError, match=f"production lock does not pin {package}"
+    ):
+        recipe.verify_lock_contents({"platform": "linux/amd64"})
+
+
 def test_candidate_pyproject_freezes_relative_freshness_and_preserves_project_metadata() -> None:
     source = """[tool.uv]
 exclude-newer = "10 days"
@@ -163,9 +207,15 @@ dev = ["pytest>=8"]
         ("cryptography", "50.0.0"),
         ("langgraph-sdk", "0.4.4"),
         ("langgraph", "1.2.3"),
+        ("certifi", "2026.10.19"),
+        ("brotli", "1.2.1"),
+        ("filelock", "4.2.1"),
+        ("dnspython", "2.9.2"),
+        ("msgpack", "1.2.4"),
+        ("oauthlib", "4.0.1"),
     ):
         assert f"{package}=={version}" in parsed["tool"]["uv"]["constraint-dependencies"]
-        assert parsed["tool"]["uv"]["exclude-newer-package"][package] == "2026-10-14T00:00:00Z"
+        assert parsed["tool"]["uv"]["exclude-newer-package"][package] == recipe.SECURITY_LOCK_CUTOFF
     assert parsed["dependency-groups"]["build-tools"] == list(recipe.BUILD_TOOLS)
     assert "dev" not in parsed["dependency-groups"]
 
@@ -459,8 +509,183 @@ def test_frozen_base_evidence_matches_candidate_pins_and_repository_inputs() -> 
     )
     assert security["historicalInputsSha256"] == delta["candidateInputsSha256"]
     assert set(security["candidateInputsSha256"]) == changed
+    # Keep the published OS and Python receipts immutable. Only the explicit
+    # controller-source validation wrapper changed; every recipe/lock pin below
+    # continues to match its previously qualified security receipt.
+    controller = json.loads((ROOT / "evidence/WP-400/CF_CONTROLLER_SOURCE_DELTA.json").read_text())
+    builder = "scripts/build_contextforge_compat_image.sh"
+    verifier = "scripts/controller_source_tree.py"
+    assert controller["schema"] == "itworx.contextforge-controller-source-delta/v1"
+    assert controller["scope"] == "protected-controller-source-validation-only"
+    assert controller["historicalEvidenceSha256"] == _hash(evidence_path.read_bytes())
+    assert controller["historicalInputsSha256"] == {builder: evidence["hubInputsSha256"][builder]}
+    assert set(controller["candidateInputsSha256"]) == {builder}
+    assert controller["controllerVerifierInputsSha256"] == {
+        verifier: _hash((ROOT / verifier).read_bytes())
+    }
+    assert controller["recipeAndLocksUnchanged"] is True
+    assert controller["frozenOsBasesUnchanged"] is True
+    assert controller["freshControllerImageBuildVerified"] is False
+    assert controller["deployed"] is False
+    frontend = json.loads(
+        (ROOT / "evidence/WP-400/CF_FRONTEND_PERMISSION_DELTA_20261016.json").read_text()
+    )
+    recipe_path = "scripts/contextforge_candidate_recipe.py"
+    assert frontend["schema"] == "itworx.contextforge-frontend-permission-delta/v1"
+    assert frontend["scope"] == "frontend-public-manifest-readability-only"
+    assert frontend["upstreamCommit"] == recipe.UPSTREAM_COMMIT
+    assert frontend["priorSecurityEvidenceSha256"] == _hash(
+        (ROOT / "evidence/WP-400/CF_SECURITY_RECIPE.json").read_bytes()
+    )
+    assert frontend["historicalInputsSha256"] == {
+        recipe_path: security["candidateInputsSha256"][recipe_path]
+    }
+    assert set(frontend["candidateInputsSha256"]) == {recipe_path}
+    assert frontend["npmLockfileVersion"] == 3
+    assert frontend["npmCiPreserved"] is True
+    assert frontend["pythonLocksAndFrozenOsBasesUnchanged"] is True
+    assert frontend["deployed"] is False
+    public_runtime = json.loads(
+        (ROOT / "evidence/WP-400/CF_PUBLIC_RUNTIME_INPUT_DELTA_20261016.json").read_text()
+    )
+    assert public_runtime["schema"] == "itworx.contextforge-public-runtime-input-delta/v1"
+    assert public_runtime["scope"] == "two-public-runtime-input-copy-modes-only"
+    assert public_runtime["priorControllerEvidenceSha256"] == _hash(
+        (ROOT / "evidence/WP-400/CF_CONTROLLER_SOURCE_DELTA.json").read_bytes()
+    )
+    assert public_runtime["historicalInputsSha256"] == controller["candidateInputsSha256"]
+    assert set(public_runtime["candidateInputsSha256"]) == {builder}
+    assert public_runtime["unchangedRecipeInputsSha256"] == frontend["candidateInputsSha256"]
+    assert public_runtime["publicInputModes"] == {
+        "contextforge-runtime-contract.json": "0444",
+        "contextforge-security-requirements.txt": "0444",
+    }
+    # This immutable source delta precedes the native probe. Later qualification
+    # is bound separately in CONTROLLER_PRODUCER_20261015.json.
+    assert public_runtime["nativePostBuildQualificationProven"] is False
+    assert public_runtime["freshControllerImageBuildVerified"] is False
+    assert public_runtime["runtimeVulnerabilityAcceptance"] is False
+    assert public_runtime["deployed"] is False
+    certifi = json.loads(
+        (ROOT / "evidence/WP-400/CF_CERTIFI_SECURITY_DELTA_20261022.json").read_text()
+    )
+    assert certifi["schema"] == "itworx.contextforge-certifi-security-delta/v1"
+    assert certifi["advisory"]["id"] == "GHSA-6q48-6c7w-9gw2"
+    assert certifi["upstreamCommit"] == recipe.UPSTREAM_COMMIT
+    assert certifi["priorLocksReproducedByteIdentical"] is True
+    assert certifi["priorPublicRuntimeEvidenceSha256"] == _hash(
+        (ROOT / "evidence/WP-400/CF_PUBLIC_RUNTIME_INPUT_DELTA_20261016.json").read_bytes()
+    )
+    assert certifi["addedSecurityConstraint"] in recipe.SECURITY_CONSTRAINTS
+    # The certifi receipt stays historical; the brotli/filelock receipt below
+    # records the current cutoff.
+    assert certifi["securityFreshnessOverrideUtc"]["to"] == "2026-10-21T00:00:00Z"
+    assert set(certifi["candidateInputsSha256"]) == changed
+    assert certifi["historicalInputsSha256"] == {
+        **security["candidateInputsSha256"],
+        recipe_path: frontend["candidateInputsSha256"][recipe_path],
+    }
+    assert certifi["buildToolsLockUnchanged"] is True
+    assert certifi["frozenOsBasesUnchanged"] is True
+    assert certifi["freshControllerImageBuildVerified"] is False
+    assert certifi["deployed"] is False
+    brotli = json.loads(
+        (ROOT / "evidence/WP-400/CF_BROTLI_FILELOCK_SECURITY_DELTA_20261024.json").read_text()
+    )
+    assert brotli["schema"] == "itworx.contextforge-brotli-filelock-security-delta/v1"
+    assert {row["id"] for row in brotli["advisories"]} == {
+        "GHSA-9v8h-qqgm-4m35",
+        "CVE-2026-112940",
+    }
+    assert brotli["upstreamCommit"] == recipe.UPSTREAM_COMMIT
+    assert brotli["priorLocksReproducedByteIdentical"] is True
+    assert brotli["priorCertifiEvidenceSha256"] == _hash(
+        (ROOT / "evidence/WP-400/CF_CERTIFI_SECURITY_DELTA_20261022.json").read_bytes()
+    )
+    assert set(brotli["addedSecurityConstraints"]) <= set(recipe.SECURITY_CONSTRAINTS)
+    assert brotli["securityFreshnessOverrideUtc"]["from"] == "2026-10-21T00:00:00Z"
+    assert brotli["securityFreshnessOverrideUtc"]["to"] == "2026-10-23T00:00:00Z"
+    assert brotli["historicalInputsSha256"] == certifi["candidateInputsSha256"]
+    assert set(brotli["candidateInputsSha256"]) == changed
+    production = (LOCK_DIR / "production-requirements.lock").read_text(encoding="utf-8")
+    for package, change in brotli["productionRequirementChanges"].items():
+        assert f"{package}=={change['to']}" in {
+            line.split(" ", 1)[0] for line in production.splitlines()
+        }
+        for digest in change["sha256"]:
+            assert f"--hash=sha256:{digest}" in production
+    assert brotli["buildToolsLockUnchanged"] is True
+    assert brotli["frozenOsBasesUnchanged"] is True
+    assert brotli["freshControllerImageBuildVerified"] is False
+    assert brotli["deployed"] is False
+    successor = json.loads(
+        (ROOT / "evidence/WP-400/CF_DNS_MSGPACK_OAUTHLIB_SECURITY_DELTA_20261030.json").read_text()
+    )
+    assert successor["upstreamCommit"] == recipe.UPSTREAM_COMMIT
+    assert successor["priorLocksReproducedByteIdentical"] is True
+    assert successor["historicalInputsSha256"] == brotli["candidateInputsSha256"]
+    assert successor["securityFreshnessOverrideUtc"]["from"] == "2026-10-23T00:00:00Z"
+    assert successor["securityFreshnessOverrideUtc"]["to"] == "2026-10-30T20:00:00Z"
+    assert successor["buildToolsLockUnchanged"] is True
+    assert successor["frozenOsBasesUnchanged"] is True
+    oauthlib = json.loads(
+        (ROOT / "evidence/WP-400/CF_OAUTHLIB_SECURITY_DELTA_20261106.json").read_text()
+    )
+    assert oauthlib["upstreamCommit"] == recipe.UPSTREAM_COMMIT
+    assert oauthlib["priorLocksReproducedByteIdentical"] is True
+    assert oauthlib["historicalInputsSha256"] == successor["candidateInputsSha256"]
+    assert oauthlib["securityFreshnessOverrideUtc"]["from"] == "2026-10-30T20:00:00Z"
+    assert oauthlib["securityFreshnessOverrideUtc"]["to"] == recipe.SECURITY_LOCK_CUTOFF
+    replaced = oauthlib["replacedSecurityConstraints"]
+    assert set(replaced.values()) <= set(recipe.SECURITY_CONSTRAINTS)
+    assert not set(replaced) & set(recipe.SECURITY_CONSTRAINTS)
+    # Later deltas replace earlier constraints; each replacement is checked below.
+    later_replaced = json.loads(
+        (ROOT / "evidence/WP-400/CF_DNSPYTHON_SECURITY_DELTA_20261115.json").read_text()
+    )["replacedSecurityConstraints"]
+    assert set(successor["addedSecurityConstraints"]) - set(replaced) - set(
+        later_replaced
+    ) <= set(recipe.SECURITY_CONSTRAINTS)
+    for package, change in oauthlib["productionRequirementChanges"].items():
+        assert f"{package}=={change['to']}" in {
+            line.split(" ", 1)[0] for line in production.splitlines()
+        }
+        for digest in change["sha256"]:
+            assert f"--hash=sha256:{digest}" in production
+    assert oauthlib["buildToolsLockUnchanged"] is True
+    assert oauthlib["frozenOsBasesUnchanged"] is True
+    assert oauthlib["deployed"] is False
+    dnspython = json.loads(
+        (ROOT / "evidence/WP-400/CF_DNSPYTHON_SECURITY_DELTA_20261115.json").read_text()
+    )
+    assert dnspython["upstreamCommit"] == recipe.UPSTREAM_COMMIT
+    assert dnspython["historicalInputsSha256"] == oauthlib["candidateInputsSha256"]
+    assert dnspython["securityFreshnessOverrideUtc"]["from"] == recipe.SECURITY_LOCK_CUTOFF
+    assert dnspython["securityFreshnessOverrideUtc"]["to"] == recipe.SECURITY_LOCK_CUTOFF
+    dns_replaced = dnspython["replacedSecurityConstraints"]
+    assert set(dns_replaced.values()) <= set(recipe.SECURITY_CONSTRAINTS)
+    assert not set(dns_replaced) & set(recipe.SECURITY_CONSTRAINTS)
+    for package, change in dnspython["productionRequirementChanges"].items():
+        assert change["pypiUploadUtc"] < recipe.SECURITY_LOCK_CUTOFF
+        assert f"{package}=={change['to']}" in {
+            line.split(" ", 1)[0] for line in production.splitlines()
+        }
+        for digest in change["sha256"]:
+            assert f"--hash=sha256:{digest}" in production
+    assert dnspython["buildToolsLockUnchanged"] is True
+    assert dnspython["frozenOsBasesUnchanged"] is True
+    assert dnspython["deployed"] is False
     for name, historical_hash in evidence["hubInputsSha256"].items():
         expected = security["candidateInputsSha256"].get(name, historical_hash)
+        if name == builder:
+            expected = public_runtime["candidateInputsSha256"][name]
+        if name == recipe_path:
+            expected = frontend["candidateInputsSha256"][name]
+        expected = certifi["candidateInputsSha256"].get(name, expected)
+        expected = brotli["candidateInputsSha256"].get(name, expected)
+        expected = successor["candidateInputsSha256"].get(name, expected)
+        expected = oauthlib["candidateInputsSha256"].get(name, expected)
+        expected = dnspython["candidateInputsSha256"].get(name, expected)
         assert _hash((ROOT / name).read_bytes()) == expected
     assert delta["finalCandidateBuilt"] is False
     assert delta["policy"] == "psycopg[binary]==3.3.4; hash-locked wheels only"

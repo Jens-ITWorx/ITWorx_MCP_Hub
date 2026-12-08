@@ -1,6 +1,10 @@
+import ast
 import copy
 import io
 import json
+import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -9,6 +13,228 @@ import pytest
 
 from scripts import build_mcp_hub_release_images as producer
 from scripts import prepare_release_security_bases as preparation
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_go_toolchain_asset_matches_recorded_official_archive() -> None:
+    """URL, sha256 and size must move together; a partial bump fails the download."""
+    delta = json.loads(
+        (ROOT / "evidence/WP-400/SECURITY_BASE_GO_TOOLCHAIN_DELTA_20261022.json").read_text()
+    )
+    official = delta["toolchain"]["to"]
+    url, name, sha256, size = preparation.ASSETS["go"]
+    assert name == "go-toolchain.tar.gz"
+    assert url == official["url"] and url.endswith("/" + official["archive"])
+    assert sha256 == official["sha256"]
+    assert size == official["size"]
+    dockerfile = (ROOT / "infrastructure/images/security-bases/postgres/Dockerfile").read_text()
+    assert f"go version {official['version']} linux/amd64" in dockerfile
+    assert sha256 in dockerfile
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "valid",
+        "foreign-group",
+        "ping-members",
+        "destination-group",
+        "reserved-primary",
+        "existing-uid",
+        "orphan-group-files",
+        "find-failure",
+        "wrong-postgres-id",
+        "duplicate-ping",
+    ],
+)
+def test_actual_postgres_ownership_block_preserves_foreign_state_and_remaps_only_verified_group(
+    tmp_path: Path, condition: str
+) -> None:
+    """Run the actual ownership block against fixture passwd/group files.
+
+    The id/find/chown ports represent image metadata; sed/awk/grep and all shell
+    guards execute for real. No host identity or ownership is changed. Native
+    pinned-parent qualification remains a separate release gate.
+    """
+    if os.name == "nt":
+        candidate = Path("C:/Program Files/Git/bin/bash.exe")
+        shell = str(candidate) if candidate.is_file() else None
+    else:
+        shell = shutil.which("sh")
+    if shell is None:
+        pytest.skip("requires an explicitly installed native shell")
+    recipe = (
+        Path(__file__).resolve().parents[1] / preparation.RECIPE_ROOT / "postgres" / "Dockerfile"
+    ).read_text()
+    final_stage = recipe.rsplit("\nFROM ", 1)[1]
+    script = final_stage.split("\nRUN ", 1)[1].split("\nLABEL ", 1)[0].replace("\\\n", "")
+    image = tmp_path / "fixture image"
+    image.mkdir()
+    passwd, group = image / "passwd", image / "group"
+    data, run = image / "data", image / "run"
+    data.mkdir()
+    run.mkdir()
+    chown_log = image / "chown.log"
+    users = "root:x:0:0:root:/root:/bin/sh\npostgres:x:70:70:postgres:/data:/bin/sh\n"
+    groups = "root:x:0:\nping:x:999:\npostgres:x:70:postgres\n"
+    if condition == "foreign-group":
+        groups = groups.replace("ping:x:999:", "foreign:x:999:")
+    elif condition == "ping-members":
+        groups = groups.replace("ping:x:999:", "ping:x:999:foreign")
+    elif condition == "destination-group":
+        groups += "foreign:x:998:\n"
+    elif condition == "reserved-primary":
+        users += "foreign:x:123:998:foreign:/foreign:/bin/false\n"
+    elif condition == "existing-uid":
+        users += "foreign:x:999:123:foreign:/foreign:/bin/false\n"
+    elif condition == "wrong-postgres-id":
+        users = users.replace("postgres:x:70:70:", "postgres:x:71:70:")
+    elif condition == "duplicate-ping":
+        groups += "ping:x:999:\n"
+    passwd.write_text(users, encoding="utf-8", newline="")
+    group.write_text(groups, encoding="utf-8", newline="")
+    for original, destination in (
+        ("/etc/passwd", passwd),
+        ("/etc/group", group),
+        ("/var/lib/postgresql", data),
+        ("/var/run/postgresql", run),
+    ):
+        script = script.replace(original, shlex.quote(destination.as_posix()))
+    fixture = """
+id() {
+    case "$1:$2" in
+      '-u:postgres') awk -F: '$1 == "postgres" {print $3}' "$FIX_PASSWD";;
+      '-g:postgres') awk -F: '$1 == "postgres" {print $4}' "$FIX_PASSWD";;
+      *) return 90;;
+    esac
+}
+find() {
+    if [ "$#" -ne 10 ] || [ "$2" != '-xdev' ] ||
+       [ "$4" != '-group' ] || [ "$5" != '998' ] ||
+       [ "$6" != '-o' ] || [ "$7" != '-group' ] || [ "$8" != '999' ]; then
+        return 91
+    fi
+    if [ "$1" != '/' ] && [ "$1" != "$FIX_DATA" ]; then return 91; fi
+    if [ "$CONDITION" = 'find-failure' ]; then return 92; fi
+    if [ "$CONDITION" = 'orphan-group-files' ]; then printf '%s\n' '/fixture/orphan'; fi
+}
+chown() {
+    if [ "$#" -ne 4 ] || [ "$1" != '-R' ] || [ "$2" != '999:999' ] ||
+       [ "$3" != "$FIX_DATA" ] || [ "$4" != "$FIX_RUN" ]; then return 93; fi
+    printf '%s\n' "$@" > "$CHOWN_LOG"
+}
+"""
+    environment = {
+        "PATH": str(Path(shell).parent),
+        "HOME": str(tmp_path),
+        "FIX_PASSWD": passwd.as_posix(),
+        "FIX_DATA": data.as_posix(),
+        "FIX_RUN": run.as_posix(),
+        "CHOWN_LOG": chown_log.as_posix(),
+        "CONDITION": condition,
+    }
+    if os.name == "nt":
+        environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    result = subprocess.run(  # noqa: S603 - fixed reviewed image block and isolated fixture ports
+        [shell, "-ec", fixture + script],
+        cwd=image,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert (result.returncode == 0) is (condition == "valid")
+    assert result.stdout == ""
+    if condition == "valid":
+        assert passwd.read_text() == users.replace("postgres:x:70:70:", "postgres:x:999:999:")
+        assert group.read_text() == groups.replace("ping:x:999:", "ping:x:998:").replace(
+            "postgres:x:70:", "postgres:x:999:"
+        )
+        assert chown_log.read_text().splitlines() == [
+            "-R",
+            "999:999",
+            data.as_posix(),
+            run.as_posix(),
+        ]
+    else:
+        assert passwd.read_text() == users
+        assert group.read_text() == groups
+        assert not chown_log.exists()
+
+
+@pytest.mark.parametrize("kind", ["postgres-id", "go-version", "alpine-version", "runtime-probe"])
+@pytest.mark.parametrize("literal_escaped_quotes", [False, True])
+def test_actual_recipe_and_runtime_shell_quote_semantics(
+    tmp_path: Path, kind: str, literal_escaped_quotes: bool
+) -> None:
+    """Execute actual source conditions; JSON display escapes are not build bytes.
+
+    Only command-result ports are fixtures. No Docker, download, user/group edit,
+    production filesystem, or parent environment is available to this shell.
+    """
+    root = Path(__file__).resolve().parents[1]
+    if os.name == "nt":
+        candidate = Path("C:/Program Files/Git/bin/bash.exe")
+        shell = str(candidate) if candidate.is_file() else None
+    else:
+        shell = shutil.which("sh")
+    if shell is None:
+        pytest.skip("requires an explicitly installed native shell")
+    if kind == "runtime-probe":
+        syntax = ast.parse((root / "scripts/prepare_release_security_bases.py").read_text())
+        candidates = [
+            node.value
+            for node in ast.walk(syntax)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "gosu --version" in node.value
+        ]
+        assert len(candidates) == 1
+        script = candidates[0]
+        fixture = (
+            'gosu() { case "$*" in '
+            "'--version') printf '%s\\n' '1.19 (go1.26.10 on linux/amd64; gc)';; "
+            "'postgres id -u') printf '%s\\n' '999';; *) return 90;; esac; }; "
+            "postgres() { printf '%s\\n' 'postgres (PostgreSQL) 18.6'; }; "
+            "apk() { case \"$*\" in 'info --exists brotli-libs=1.2.1-r0'|"
+            "'info --exists libcurl=8.23.0-r0'|'info --exists zlib=1.4-r0'|"
+            "'info --exists musl-utils=1.2.6-r3'|'info --exists krb5-libs=1.22.3-r0'|"
+            "'info --exists libxslt=1.1.43-r4') ;; *) return 90;; esac; }; "
+        )
+    else:
+        service = "ingestion-clamd" if kind == "alpine-version" else "postgres"
+        recipe = (root / preparation.RECIPE_ROOT / service / "Dockerfile").read_text()
+        needle, fixture = {
+            "postgres-id": ("$(id -u postgres)", "id() { printf '%s\\n' '70'; }; "),
+            "go-version": (
+                "$(go version)",
+                "go() { printf '%s\\n' 'go version go1.26.10 linux/amd64'; }; ",
+            ),
+            "alpine-version": ("$(cut ", "cut() { printf '%s\\n' '3.24'; }; "),
+        }[kind]
+        conditions = [
+            line.strip().removesuffix("\\").strip()
+            for line in recipe.splitlines()
+            if line.strip().startswith("test ") and needle in line
+        ]
+        script = conditions[0]
+    assert bytes((92, 34)).decode() not in script
+    if literal_escaped_quotes:
+        script = script.replace('"', bytes((92, 34)).decode())
+    environment = {"PATH": str(Path(shell).parent), "HOME": str(tmp_path)}
+    if os.name == "nt":
+        environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    result = subprocess.run(  # noqa: S603 - fixed reviewed source/fixture shell, no caller inputs
+        [shell, "-ec", fixture + script],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert (result.returncode == 0) is not literal_escaped_quotes
+    assert result.stdout == ""
 
 
 def test_actual_cli_loader_preserves_closed_exception_identity() -> None:

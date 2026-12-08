@@ -39,6 +39,9 @@ def _pkce_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
+_MAX_PENDING_LOGINS = 10_000
+
+
 @dataclass(frozen=True)
 class _PendingLogin:
     nonce: str
@@ -106,6 +109,11 @@ class SessionStore:
             expires_at=expires_at,
         )
         with self._lock:
+            # A session whose cookie never comes back would otherwise stay until restart.
+            for stale in [
+                key for key, item in self._records.items() if item.expires_at <= reference
+            ]:
+                del self._records[stale]
             self._records[_hash(session_value, self._hash_key)] = record
         metadata = SessionMetadata(
             subject=principal.subject,
@@ -195,6 +203,15 @@ class BFFService:
             expires_at=reference + timedelta(minutes=10),
         )
         with self._lock:
+            # Starting a login needs no credentials, so abandoned attempts must not
+            # accumulate: drop the expired ones, then the oldest beyond the cap. An
+            # evicted attempt fails closed as an unknown state.
+            for stale in [
+                key for key, item in self._pending.items() if item.expires_at <= reference
+            ]:
+                del self._pending[stale]
+            while len(self._pending) >= _MAX_PENDING_LOGINS:
+                del self._pending[next(iter(self._pending))]
             self._pending[_hash(state)] = pending
         return self.provider.build_authorization_url(
             state=state,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import dataclasses
 import difflib
 import hashlib
 import json
@@ -12,7 +13,7 @@ import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
-from threading import Lock
+from threading import Lock, Thread
 from typing import Any, Literal
 from urllib.parse import quote, unquote, urlparse
 
@@ -29,8 +30,10 @@ from packages.connector_kit import (
     ToolPublication,
     decode_cursor,
     decode_file_payload,
+    decode_file_window,
     encode_cursor,
     is_secret_like,
+    latest_commit_status,
     redact_sensitive_text,
     safe_content,
     safe_snippet,
@@ -38,7 +41,13 @@ from packages.connector_kit import (
 from packages.hub_policy import Governance, governed_tool
 from packages.hub_runtime.supervisor import runtime_snapshot
 
-from .changesets import ChangesetWorkspace, apply_unified_patch, validate_operations
+from .changesets import (
+    MAX_WORKSPACE_BYTES,
+    ChangesetWorkspace,
+    apply_unified_patch,
+    validate_operations,
+)
+from .heavy_job_guard import HeavyJobSlotGuard
 from .lifecycle import cleanup_basis
 from .managed_validation import (
     MANAGED_VALIDATION_CONTEXT,
@@ -46,6 +55,7 @@ from .managed_validation import (
     MANAGED_VALIDATION_PATH,
     MANAGED_VALIDATION_WORKFLOW,
 )
+from .merge_policy import GiteaMergePolicy, MergeEligibility, MergePolicyRegistry
 
 _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,299}$")
 _SAFE_CHANGE_BRANCH = _SAFE_REF
@@ -55,6 +65,19 @@ _SHA = re.compile(r"^[0-9a-fA-F]{40,64}$")
 _ORCHESTRATION_SUFFIX = re.compile(r"^[a-z0-9][a-z0-9._-]{0,79}$")
 _WORKSPACE_PROFILES = ("test", "lint", "typecheck", "build", "security", "full")
 _GOVERNANCE_BATCH_LIMIT = 5
+PULL_REQUEST_LIST_STATES = frozenset({"open", "closed", "all"})
+PULL_REQUEST_LIST_VIEWS = frozenset({"summary", "full"})
+PULL_REQUEST_SUMMARY_FIELDS = (
+    "number",
+    "title",
+    "state",
+    "draft",
+    "merged",
+    "headRef",
+    "headSha",
+    "baseRef",
+    "updatedAt",
+)
 _FAILED_CONCLUSIONS = frozenset({"failure", "failed", "cancelled", "timed_out", "timed-out"})
 _FAILURE_LINE = re.compile(
     r"(?i)(error|failed|failure|fatal|traceback|exception|"
@@ -66,6 +89,8 @@ _FAILURE_MAX_LINES = 100
 _FAILURE_MAX_BYTES = 180_000
 _VALIDATION_REUSE_SECONDS = 2 * 60 * 60
 _DISCOVERY_CACHE_SECONDS = 5 * 60
+# Policy drift probes read one repository per pinned policy (at most 256).
+_MERGE_POLICY_DRIFT_CACHE_SECONDS = 5 * 60
 _CODE_SEARCH_MAX_FILES = 40
 _CODE_SEARCH_BUDGET_SECONDS = 4.0
 _CODE_SEARCH_BLOB_TIMEOUT_SECONDS = 0.75
@@ -453,12 +478,20 @@ class GiteaConnector:
         repository_create_project: tuple[Any, str] | None = None,
         changeset_workspace: ChangesetWorkspace | None = None,
         discovery_projects: dict[Any, str] | None = None,
+        merge_policies: tuple[GiteaMergePolicy, ...] = (),
+        heavy_job_guard: HeavyJobSlotGuard | None = None,
     ) -> None:
         self.client = client
+        self.heavy_job_guard = heavy_job_guard or HeavyJobSlotGuard(None)
         self.write_client = write_client
         if write_owner is not None and not _SAFE_ACCOUNT_NAME.fullmatch(write_owner):
             raise ValueError("Gitea write owner is invalid")
         self.write_owner = write_owner
+        if write_owner is not None and any(
+            policy.owner.casefold() != write_owner.casefold() for policy in merge_policies
+        ):
+            raise ValueError("merge policy must name the configured write owner")
+        self.merge_policies = MergePolicyRegistry(merge_policies)
         self.repository_create_project = repository_create_project
         self.changeset_workspace = changeset_workspace
         self.registry = registry
@@ -470,8 +503,82 @@ class GiteaConnector:
         self._tree_cache_lock = Lock()
         self._readiness_cache: tuple[float, dict[str, Any]] | None = None
         self._readiness_lock = Lock()
+        self._policy_drift_cache: tuple[float, dict[str, Any]] | None = None
+        self._policy_drift_lock = Lock()
+        self._policy_drift_refresh: Thread | None = None
         self._validation_dispatches: dict[tuple[str, str, str, str], tuple[float, int]] = {}
         self._validation_dispatch_lock = Lock()
+
+    def _operator_merge_policy(self, repository: RegisteredRepository) -> GiteaMergePolicy | None:
+        if not self.merge_policies.is_configured(repository):
+            return None
+        return self.merge_policies.resolve(repository, self.client.repository(repository))
+
+    def merge_policy_drift(self, *, max_age_seconds: float | None = None) -> dict[str, Any]:
+        """Read-only comparison of every pinned merge policy with live Gitea metadata.
+
+        Uses the same read client and metadata the merge path resolves against, so a
+        reported drift is exactly what would refuse a merge. Never mutates or re-pins.
+        """
+
+        ttl = _MERGE_POLICY_DRIFT_CACHE_SECONDS if max_age_seconds is None else max_age_seconds
+        now = time.monotonic()
+        with self._policy_drift_lock:
+            cached = self._policy_drift_cache
+            if cached is not None and now - cached[0] < ttl:
+                return copy.deepcopy(cached[1])
+        report = self.merge_policies.drift_report(
+            lambda policy: self.client.repository_by_name(policy.owner, policy.name)
+        )
+        report["checkedAgeSeconds"] = 0
+        report["cacheSeconds"] = _MERGE_POLICY_DRIFT_CACHE_SECONDS
+        with self._policy_drift_lock:
+            self._policy_drift_cache = (time.monotonic(), copy.deepcopy(report))
+        return report
+
+    def _merge_policy_drift_snapshot(self) -> dict[str, Any]:
+        """Non-blocking view for readiness: last report, refreshed in the background."""
+
+        if not self.merge_policies.policies:
+            return {"status": "NOT_CONFIGURED", "checkedPolicies": 0}
+        now = time.monotonic()
+        with self._policy_drift_lock:
+            cached = self._policy_drift_cache
+            stale = cached is None or now - cached[0] >= _MERGE_POLICY_DRIFT_CACHE_SECONDS
+            if stale and (
+                self._policy_drift_refresh is None or not self._policy_drift_refresh.is_alive()
+            ):
+                self._policy_drift_refresh = Thread(
+                    target=self._refresh_merge_policy_drift,
+                    name="gitea-merge-policy-drift",
+                    daemon=True,
+                )
+                self._policy_drift_refresh.start()
+            if cached is None:
+                return {"status": "PENDING", "checkedPolicies": len(self.merge_policies.policies)}
+            snapshot = copy.deepcopy(cached[1])
+            snapshot["checkedAgeSeconds"] = int(now - cached[0])
+            return snapshot
+
+    def _refresh_merge_policy_drift(self) -> None:
+        try:
+            self.merge_policy_drift(max_age_seconds=0)
+        except Exception:  # noqa: BLE001, S110 - readiness keeps the last known report.
+            pass
+
+    def _require_ci_validation_mode(
+        self, repository: RegisteredRepository, metadata: dict[str, Any] | None = None
+    ) -> None:
+        policy = (
+            self._operator_merge_policy(repository)
+            if metadata is None
+            else self.merge_policies.resolve(repository, metadata)
+        )
+        if policy is not None and policy.validation_mode == "protected_source":
+            raise GiteaError(
+                "GITEA_CI_RETIRED",
+                "operator protected-source policy disables CI dispatch and canonical CI governance",
+            )
 
     def _git_tree_cached(
         self,
@@ -491,11 +598,52 @@ class GiteaConnector:
             repository, ref, recursive=True, page=page, per_page=per_page
         )
         with self._tree_cache_lock:
+            # Entries are only valid for 30 seconds; drop expired ones on insert so
+            # up to 64 stale tree pages (about 1 MB each) do not stay resident.
+            for stale in [item for item, value in self._tree_cache.items() if now - value[0] >= 30]:
+                del self._tree_cache[stale]
             self._tree_cache[key] = (now, copy.deepcopy(payload))
             if len(self._tree_cache) > 64:
                 oldest = min(self._tree_cache, key=lambda item: self._tree_cache[item][0])
                 self._tree_cache.pop(oldest, None)
         return payload, False
+
+    def _require_checkout_within_budget(
+        self, repository: RegisteredRepository, branch: str
+    ) -> None:
+        """Reject a changeset before cloning when the branch's files alone exceed the budget.
+
+        The workspace clones into the connector's tmpfs, which counts against its
+        memory limit, and only measures the checkout afterwards. The blob sizes in
+        the branch tree are a lower bound for that measurement, so this rejects
+        nothing the post-clone check would accept. When the tree cannot be read
+        the post-clone check stays the only gate, exactly as before.
+        """
+
+        total = 0
+        for page in range(1, 65):
+            try:
+                payload = self.client.git_tree(
+                    repository, branch, recursive=True, page=page, per_page=1_000
+                )
+            except GiteaError:
+                return
+            entries = payload.get("tree") if isinstance(payload, dict) else None
+            if not isinstance(entries, list):
+                return
+            for item in entries:
+                if isinstance(item, dict) and item.get("type") == "blob":
+                    try:
+                        total += max(int(item.get("size", 0) or 0), 0)
+                    except (TypeError, ValueError):
+                        continue
+            if total > MAX_WORKSPACE_BYTES:
+                raise GiteaError(
+                    "GITEA_CHANGESET_TOO_LARGE",
+                    "repository exceeds the changeset workspace budget",
+                )
+            if not payload.get("truncated") or not entries:
+                return
 
     def _invalidate_repository_cache(self, repository: RegisteredRepository) -> None:
         with self._tree_cache_lock:
@@ -901,21 +1049,26 @@ class GiteaConnector:
     def repository_health(self, context: ConnectorContext, repository_ref: str) -> dict[str, Any]:
         repository = self._repo(context, repository_ref)
         metadata = self.client.repository(repository)
+        policy = self.merge_policies.resolve(repository, metadata)
+        protected_source = policy is not None and policy.validation_mode == "protected_source"
         branches = self.client.branches(repository, 1, 100)
         pulls = self.client.pull_requests(repository, 1, 100)
         warnings: list[str] = []
-        try:
-            workflows = self.client.action_workflows(repository)
-        except GiteaError as exc:
-            if exc.code not in {
-                "GITEA_NOT_FOUND",
-                "GITEA_UNSUPPORTED",
-                "GITEA_REQUEST_FAILED",
-                "GITEA_INVALID_RESPONSE",
-            }:
-                raise
-            workflows = []
-            warnings.append("Gitea Actions workflow discovery is unavailable for this repository.")
+        workflows: list[dict[str, Any]] = []
+        if not protected_source:
+            try:
+                workflows = self.client.action_workflows(repository)
+            except GiteaError as exc:
+                if exc.code not in {
+                    "GITEA_NOT_FOUND",
+                    "GITEA_UNSUPPORTED",
+                    "GITEA_REQUEST_FAILED",
+                    "GITEA_INVALID_RESPONSE",
+                }:
+                    raise
+                warnings.append(
+                    "Gitea Actions workflow discovery is unavailable for this repository."
+                )
         default_branch = str(metadata.get("default_branch", ""))[:300]
         default_payload = next(
             (item for item in branches if str(item.get("name", "")) == default_branch), None
@@ -961,7 +1114,7 @@ class GiteaConnector:
             findings.append("default-branch-not-listed")
         elif not bool(default_payload.get("protected", False)):
             findings.append("default-branch-unprotected")
-        if not validation_workflow:
+        if not protected_source and not validation_workflow:
             findings.append("validation-workflow-missing")
         if len(branches) >= 100:
             findings.append("branch-inventory-truncated")
@@ -980,7 +1133,9 @@ class GiteaConnector:
                 "safeBranchCount": len(change_branches),
                 "openPullRequests": [self._pull_request_projection(item) for item in open_pulls],
                 "openPullRequestCount": len(open_pulls),
-                "validationWorkflowAvailable": validation_workflow,
+                "validationWorkflowAvailable": None if protected_source else validation_workflow,
+                "validationWorkflowRequired": not protected_source,
+                "validationMode": policy.validation_mode if policy is not None else "ci_v1",
                 "findings": findings,
                 "healthy": not findings,
                 "snapshotId": snapshot_id,
@@ -1000,6 +1155,7 @@ class GiteaConnector:
     ) -> dict[str, Any]:
         repository = self._repo(context, repository_ref)
         metadata = self.client.repository(repository)
+        self._require_ci_validation_mode(repository, metadata)
         default_branch = str(metadata.get("default_branch", ""))[:300]
         blockers: list[str] = []
         if bool(metadata.get("empty", False)) or not default_branch:
@@ -1786,18 +1942,36 @@ class GiteaConnector:
 
     @governed_tool("gitea.pullrequest.list")
     def pull_request_list(
-        self, context: ConnectorContext, repository_ref: str, *, page: PageRequest | None = None
+        self,
+        context: ConnectorContext,
+        repository_ref: str,
+        *,
+        page: PageRequest | None = None,
+        state: str = "open",
+        view: str = "summary",
     ) -> dict[str, Any]:
+        if state not in PULL_REQUEST_LIST_STATES:
+            raise GiteaError("GITEA_TARGET_INVALID", "state must be open, closed or all")
+        if view not in PULL_REQUEST_LIST_VIEWS:
+            raise GiteaError("GITEA_TARGET_INVALID", "view must be summary or full")
+
+        def load_items(repository: Any, page_number: int, limit: int) -> list[dict[str, Any]]:
+            return self.client.pull_requests(repository, page_number, limit, state=state)
+
         def map_items(items: list[dict[str, Any]], repository: Any) -> list[dict[str, Any]]:
-            return [self._pull_request_projection(item) for item in items]
+            projected = [self._pull_request_projection(item) for item in items]
+            if view == "full":
+                return projected
+            return [{key: item[key] for key in PULL_REQUEST_SUMMARY_FIELDS} for item in projected]
 
         return self._collection(
             context,
             repository_ref,
             page,
-            self.client.pull_requests,
+            load_items,
             map_items,
-            "pull-requests",
+            # Cursors stay bound to the filter and projection they were issued for.
+            f"pull-requests:{state}:{view}",
         )
 
     @staticmethod
@@ -2202,29 +2376,14 @@ class GiteaConnector:
             next_cursor=next_cursor,
         )
 
-    @governed_tool("gitea.change.status")
-    def change_status(
-        self, context: ConnectorContext, repository_ref: str, branch: str
-    ) -> dict[str, Any]:
-        safe_branch = _validate_ref(branch)
-        repository = self._repo(context, repository_ref)
-        branches = self.client.branches(repository, 1, 100)
-        branch_payload = next(
-            (item for item in branches if str(item.get("name", "")) == safe_branch), None
-        )
-        if branch_payload is None:
-            raise GiteaError("GITEA_NOT_FOUND", "change branch was not found")
-        pulls = self.client.pull_requests(repository, 1, 100)
-        pull = next(
-            (
-                self._pull_request_projection(item)
-                for item in pulls
-                if str((item.get("head") or {}).get("ref", "")) == safe_branch
-            ),
-            None,
-        )
+    def _change_validation_runs(
+        self,
+        repository: RegisteredRepository,
+        safe_branch: str,
+        commit_sha: str,
+        pull: dict[str, Any] | None,
+    ) -> list[dict[str, Any]]:
         workflow = _select_validation_workflow(self.client.action_workflows(repository))
-        commit_sha = str((branch_payload.get("commit") or {}).get("id", ""))[:64]
         runs = self._runs_for_workflow(
             self.client.exact_head_action_runs(
                 repository,
@@ -2257,16 +2416,48 @@ class GiteaConnector:
                 )
             ]
             runs = self._runs_for_workflow(history, workflow)
+        return runs
+
+    @governed_tool("gitea.change.status")
+    def change_status(
+        self, context: ConnectorContext, repository_ref: str, branch: str
+    ) -> dict[str, Any]:
+        safe_branch = _validate_ref(branch)
+        repository = self._repo(context, repository_ref)
+        policy = self._operator_merge_policy(repository)
+        protected_source = policy is not None and policy.validation_mode == "protected_source"
+        branches = self.client.branches(repository, 1, 100)
+        branch_payload = next(
+            (item for item in branches if str(item.get("name", "")) == safe_branch), None
+        )
+        if branch_payload is None:
+            raise GiteaError("GITEA_NOT_FOUND", "change branch was not found")
+        pulls = self.client.pull_requests(repository, 1, 100)
+        pull = next(
+            (
+                self._pull_request_projection(item)
+                for item in pulls
+                if str((item.get("head") or {}).get("ref", "")) == safe_branch
+            ),
+            None,
+        )
+        commit_sha = str((branch_payload.get("commit") or {}).get("id", ""))[:64]
+        runs = (
+            []
+            if protected_source
+            else self._change_validation_runs(repository, safe_branch, commit_sha, pull)
+        )
         projected_runs = [self._action_run_projection(item) for item in runs]
         latest_run = projected_runs[0] if projected_runs else None
         merge_eligibility: dict[str, Any] = {
             "eligible": False,
             "headSha": commit_sha,
             "reason": "pull_request_missing" if pull is None else "not_evaluated",
+            "validationMode": policy.validation_mode if policy is not None else "ci_v1",
         }
         if pull is not None:
             try:
-                _, base_sha, run_id, _ = self._require_merge_eligible(
+                eligibility = self._require_merge_eligible(
                     context, repository_ref, int(pull["number"]), commit_sha
                 )
             except GiteaError as exc:
@@ -2278,20 +2469,33 @@ class GiteaConnector:
                     {
                         "eligible": True,
                         "reason": "all_machine_verifiable_gates_passed",
-                        "baseSha": base_sha,
-                        "validationContext": MANAGED_VALIDATION_CONTEXT,
-                        "validationRunId": run_id,
+                        "baseSha": eligibility.base_sha,
+                        "validationContext": (
+                            MANAGED_VALIDATION_CONTEXT
+                            if eligibility.validation_mode == "ci_v1"
+                            else None
+                        ),
+                        "validationRunId": eligibility.validation_run_id,
+                        "validationMode": eligibility.validation_mode,
                     }
                 )
         ready_to_merge = bool(merge_eligibility["eligible"])
         next_actions = []
         if pull is None:
             next_actions.append("create-pull-request")
-        if latest_run is None or latest_run.get("headSha") != commit_sha:
+        if not protected_source and (latest_run is None or latest_run.get("headSha") != commit_sha):
             next_actions.append("run-validation")
-        elif latest_run.get("status") != "completed":
+        elif (
+            not protected_source
+            and latest_run is not None
+            and latest_run.get("status") != "completed"
+        ):
             next_actions.append("wait-for-validation")
-        elif latest_run.get("conclusion") != "success":
+        elif (
+            not protected_source
+            and latest_run is not None
+            and latest_run.get("conclusion") != "success"
+        ):
             next_actions.append("fix-validation")
         if pull is not None and not ready_to_merge:
             if merge_eligibility["reason"] in {
@@ -2303,8 +2507,12 @@ class GiteaConnector:
                 next_actions.append("ensure-pr-validation")
             elif merge_eligibility["reason"] in {"GITEA_BRANCH_OUTDATED", "GITEA_BASE_CHANGED"}:
                 next_actions.append("sync-pull-request")
+            elif merge_eligibility["reason"] == "GITEA_HEAVY_JOB_BUSY":
+                next_actions.append("wait-for-heavy-job")
         if ready_to_merge:
             next_actions.append("review-and-merge")
+        if protected_source and pull is not None and not next_actions:
+            next_actions.append("inspect-merge-blockers")
         snapshot_at = datetime.now(UTC).isoformat()
         snapshot_material = {
             "repositoryRef": repository_ref,
@@ -2313,6 +2521,18 @@ class GiteaConnector:
             "pullRequest": pull,
             "validationRuns": projected_runs,
         }
+        polling = _validation_polling(latest_run, commit_sha)
+        if protected_source and policy is not None:
+            snapshot_material["mergeValidationPolicyDigest"] = policy.digest
+            polling.update(
+                {
+                    "validationState": "not-required",
+                    "terminal": True,
+                    "pollAfterMs": 0,
+                    "nextAction": next_actions[0],
+                    "validationStateVersion": policy.digest[:24],
+                }
+            )
         return self._envelope(
             context,
             {
@@ -2321,25 +2541,32 @@ class GiteaConnector:
                 "commitSha": commit_sha,
                 "pullRequest": pull,
                 "validationRuns": projected_runs,
-                **_validation_polling(latest_run, commit_sha),
+                **polling,
+                "validationMode": policy.validation_mode if policy is not None else "ci_v1",
                 "mergeEligibility": merge_eligibility,
                 "requiredPrValidationState": (
-                    "success" if ready_to_merge else str(merge_eligibility["reason"])
+                    "not-required"
+                    if protected_source
+                    else "success"
+                    if ready_to_merge
+                    else str(merge_eligibility["reason"])
                 ),
                 "validationState": (
-                    "pr_check_missing"
+                    "not-required"
+                    if protected_source
+                    else "pr_check_missing"
                     if merge_eligibility["reason"]
                     in {"GITEA_PR_CHECK_MISSING", "GITEA_PR_VALIDATION_REQUIRED"}
                     else "pr_check_pending"
                     if merge_eligibility["reason"] == "GITEA_PR_CHECK_PENDING"
                     else "pr_check_failed"
                     if merge_eligibility["reason"] == "GITEA_PR_CHECK_FAILED"
-                    else _validation_polling(latest_run, commit_sha)["validationState"]
+                    else polling["validationState"]
                 ),
                 "nextAction": (
                     "ensure-pr-validation"
                     if "ensure-pr-validation" in next_actions
-                    else _validation_polling(latest_run, commit_sha)["nextAction"]
+                    else polling["nextAction"]
                 ),
                 "readyToMerge": ready_to_merge,
                 "nextActions": next_actions,
@@ -2478,6 +2705,7 @@ class GiteaConnector:
                 "pullRequest": pull,
                 "branchBehindBy": int(comparison.get("behindBy", 0) or 0),
                 "validationState": review.get("validationState"),
+                "validationMode": review.get("validationMode", "ci_v1"),
                 "readyToMerge": bool(review.get("readyToMerge", False)),
                 "recommendedNextAction": recommendation,
                 "validationRequired": recommendation
@@ -2635,6 +2863,17 @@ class GiteaConnector:
                 "profiles": list(_WORKSPACE_PROFILES),
             },
         ]
+        if self.merge_policies.policies:
+            drift = self.merge_policy_drift()
+            checks.append(
+                {
+                    "name": "merge-policy-drift",
+                    "status": {"READY": "PASS", "DRIFT": "FAIL"}.get(drift["status"], "UNVERIFIED"),
+                    "checkedPolicies": drift["checkedPolicies"],
+                    "driftedRepositories": drift["driftedRepositories"],
+                    "unverifiedRepositories": drift["unverifiedRepositories"],
+                }
+            )
         failed = [item["name"] for item in checks if item["status"] == "FAIL"]
         return self._envelope(
             context,
@@ -2675,9 +2914,19 @@ class GiteaConnector:
                 "workspaceId": workspace_id,
                 "stateVersion": state_version,
                 "execution": {
-                    "mode": "managed-actions",
-                    "profiles": list(_WORKSPACE_PROFILES),
-                    "timeoutMinutes": 30,
+                    "mode": (
+                        "not-provided"
+                        if status.get("validationMode") == "protected_source"
+                        else "managed-actions"
+                    ),
+                    "profiles": (
+                        []
+                        if status.get("validationMode") == "protected_source"
+                        else list(_WORKSPACE_PROFILES)
+                    ),
+                    "timeoutMinutes": (
+                        None if status.get("validationMode") == "protected_source" else 30
+                    ),
                     "repositoryPermission": "read",
                     "arbitraryCommands": False,
                 },
@@ -2912,7 +3161,13 @@ class GiteaConnector:
 
     @governed_tool("gitea.file.read")
     def file_read(
-        self, context: ConnectorContext, file_uri: str, ref: str | None = None
+        self,
+        context: ConnectorContext,
+        file_uri: str,
+        ref: str | None = None,
+        *,
+        offset: int = 0,
+        max_bytes: int = 200_000,
     ) -> dict[str, Any]:
         parsed = urlparse(file_uri)
         if (
@@ -2933,13 +3188,19 @@ class GiteaConnector:
         repository = self._repo(context, segments[0])
         safe_ref = _validate_ref(ref) if ref else None
         payload = self.client.file(repository, tuple(segments[1:]), safe_ref)
-        content, truncated, commit_sha = decode_file_payload(payload, 200_000)
+        content, next_offset, total_bytes, commit_sha = decode_file_window(
+            payload, offset, max_bytes
+        )
+        truncated = next_offset is not None
         data = {
             "fileUri": file_uri,
             "mimeType": "text/plain",
             "content": content,
             "commitSha": commit_sha,
             "truncated": truncated,
+            "offset": offset,
+            "nextOffset": next_offset,
+            "totalBytes": total_bytes,
             "generatedAt": datetime.now(UTC).isoformat(),
         }
         return self._envelope(
@@ -3389,6 +3650,7 @@ class GiteaConnector:
         if self.changeset_workspace is None:
             raise GiteaError("GITEA_WRITES_DISABLED", "atomic changeset capability is not enabled")
         repository = self._repo(context, repository_ref)
+        self._require_checkout_within_budget(repository, branch)
         result = self.changeset_workspace.apply(repository, branch, safe_message, operations)
         self._invalidate_repository_cache(repository)
         result["previewedOperationCount"] = preview["data"]["operationCount"]
@@ -3403,6 +3665,8 @@ class GiteaConnector:
         private: bool = True,
         auto_init: bool = True,
         default_branch: str = "main",
+        *,
+        registration_only: bool = False,
     ) -> dict[str, Any]:
         safe_name = name.strip()
         if not _SAFE_REPOSITORY_NAME.fullmatch(safe_name) or ".." in safe_name:
@@ -3442,6 +3706,10 @@ class GiteaConnector:
         except GiteaError as error:
             if error.code != "GITEA_NOT_FOUND":
                 raise
+            if registration_only:
+                raise GiteaError(
+                    "GITEA_NOT_FOUND", "existing repository is unavailable for registration"
+                ) from error
             payload = writer.create_repository(
                 name=safe_name,
                 description=safe_description,
@@ -3471,6 +3739,11 @@ class GiteaConnector:
 
         repaired_empty_repository = False
         if bool(payload.get("empty", False)) or not str(payload.get("default_branch", "")):
+            if registration_only:
+                raise GiteaError(
+                    "GITEA_REPOSITORY_NOT_READY",
+                    "registration requires an existing nonempty default branch",
+                )
             writer.create_file(
                 candidate,
                 ("README.md",),
@@ -3499,6 +3772,28 @@ class GiteaConnector:
                 "Gitea did not return a usable default-branch head commit",
             )
 
+        if registration_only:
+            # Registration cannot grant upstream read access. Prove the normal
+            # reader can resolve this exact identity before publishing its ref.
+            readable = self.client.repository(candidate)
+            readable_owner = readable.get("owner")
+            if (
+                not isinstance(readable_owner, dict)
+                or str(readable_owner.get("login", "")).casefold() != owner.casefold()
+                or str(readable.get("name", "")).casefold() != safe_name.casefold()
+                or str(readable.get("default_branch", "")) != safe_default_branch
+                or bool(readable.get("private", False)) != private
+            ):
+                raise GiteaError(
+                    "GITEA_INVALID_RESPONSE", "Gitea reader returned unexpected repository identity"
+                )
+            readable_branch = self.client.branch(candidate, safe_default_branch)
+            readable_commit = readable_branch.get("commit")
+            if not isinstance(readable_commit, dict) or readable_commit.get("id") != head_sha:
+                raise GiteaError(
+                    "GITEA_CONFLICT", "default-branch head changed during registration"
+                )
+
         self.registry.add_discovered(registration_project_id, registration_project_slug, [payload])
         repository = next(
             (
@@ -3510,6 +3805,28 @@ class GiteaConnector:
         )
         if repository is None:
             raise GiteaError("GITEA_REGISTRATION_FAILED", "created repository was not registered")
+        if registration_only:
+            return self._envelope(
+                context,
+                {
+                    "repositoryRef": repository.repository_ref,
+                    "owner": owner,
+                    "name": returned_name,
+                    "fullName": f"{owner}/{returned_name}",
+                    "private": private,
+                    "defaultBranch": actual_default_branch,
+                    "headSha": head_sha[:64],
+                    "created": False,
+                    "initialized": True,
+                    "branchReady": True,
+                    "repairedEmptyRepository": False,
+                    "availableImmediately": True,
+                    "registrationOnly": True,
+                    "governanceVerified": False,
+                    "repositoryUnchanged": True,
+                },
+                source=f"gitea:{repository.repository_ref}",
+            )
         governance_context = context.model_copy(
             update={
                 "project_id": registration_project_id,
@@ -3834,6 +4151,7 @@ class GiteaConnector:
         if profile not in {"test", "lint", "typecheck", "build", "security", "full"}:
             raise GiteaError("GITEA_INPUT_INVALID", "validation profile is not allowlisted")
         repository = self._repo(context, repository_ref)
+        self._require_ci_validation_mode(repository)
         safe_branch = _validate_ref(branch)
         workflows = self.client.action_workflows(repository)
         workflow = _select_validation_workflow(workflows)
@@ -4005,6 +4323,7 @@ class GiteaConnector:
         if not 1 <= number <= 2_147_483_647 or not _SHA.fullmatch(expected_head_sha):
             raise GiteaError("GITEA_TARGET_INVALID", "PR number or expected head is invalid")
         repository = self._repo(context, repository_ref)
+        self._require_ci_validation_mode(repository)
         pull = self.client.pull_request(repository, number)
         head = pull.get("head") or {}
         base = pull.get("base") or {}
@@ -4042,10 +4361,7 @@ class GiteaConnector:
 
         runs = exact_runs()
         statuses = self.client.commit_statuses(repository, expected_head_sha, 1, 100)
-        current_status = next(
-            (item for item in statuses if item.get("context") == MANAGED_VALIDATION_CONTEXT),
-            None,
-        )
+        current_status = latest_commit_status(statuses, MANAGED_VALIDATION_CONTEXT)
         for run in runs:
             run_id = int(run["id"])
             if (
@@ -4312,10 +4628,37 @@ class GiteaConnector:
         repository_ref: str,
         number: int,
         expected_head_sha: str,
-    ) -> tuple[RegisteredRepository, str, int, str]:
+    ) -> MergeEligibility:
+        """Shared merge gate: Gitea facts first, then the AppOps heavy-job slot."""
+
+        eligibility = self._require_gitea_merge_gates(
+            context, repository_ref, number, expected_head_sha
+        )
+        slot = self.heavy_job_guard.check(eligibility.repository.qualified_name)
+        if slot["state"] == "busy":
+            raise GiteaError(
+                "GITEA_HEAVY_JOB_BUSY",
+                "the AppOps controller is still building or delivering this repository; "
+                "merge again after that heavy job finishes",
+                retryable=True,
+                actual_state=slot["reason"],
+            )
+        return dataclasses.replace(
+            eligibility, heavy_job_slot=slot["state"], heavy_job_slot_reason=slot["reason"]
+        )
+
+    def _require_gitea_merge_gates(
+        self,
+        context: ConnectorContext,
+        repository_ref: str,
+        number: int,
+        expected_head_sha: str,
+    ) -> MergeEligibility:
         """Authoritative server-side PR, protection, review and exact-run gate."""
         repository = self._repo(context, repository_ref)
         metadata = self.client.repository(repository)
+        policy = self.merge_policies.resolve(repository, metadata)
+        protected_source = policy is not None and policy.validation_mode == "protected_source"
         current = self.client.pull_request(repository, number)
         head_value = current.get("head")
         base_value = current.get("base")
@@ -4334,7 +4677,7 @@ class GiteaConnector:
             raise GiteaError("GITEA_CONFLICT", "pull request is not currently mergeable")
         protection = self.client.branch_protection(repository, str(base.get("ref", "")))
         required_contexts = set((protection or {}).get("status_check_contexts") or [])
-        if MANAGED_VALIDATION_CONTEXT not in required_contexts:
+        if not protected_source and MANAGED_VALIDATION_CONTEXT not in required_contexts:
             raise GiteaError(
                 "GITEA_PROTECTION_DRIFT",
                 "the default branch does not require the canonical full pull_request context",
@@ -4343,6 +4686,29 @@ class GiteaConnector:
             raise GiteaError(
                 "GITEA_PROTECTION_DRIFT",
                 "the default branch permits direct or force pushes",
+            )
+        if (
+            protected_source
+            and policy is not None
+            and (
+                protection.get("branch_name") != policy.default_branch
+                or protection.get("enable_push") is not False
+                or protection.get("enable_force_push") is not False
+                or protection.get("enable_status_check") is not False
+                or required_contexts
+                or any(
+                    protection.get(key, False) is not False
+                    for key in (
+                        "enable_push_whitelist",
+                        "enable_force_push_allowlist",
+                        "enable_bypass_allowlist",
+                    )
+                )
+            )
+        ):
+            raise GiteaError(
+                "GITEA_PROTECTION_DRIFT",
+                "protected-source branch policy does not match",
             )
         base_sha = str(base.get("sha", ""))
         current_base = self.client.branch(repository, str(base.get("ref", "")))
@@ -4379,12 +4745,41 @@ class GiteaConnector:
             raise GiteaError("GITEA_BLOCKING_REVIEW", "a reviewer requested changes")
         required_approvals = max(int(protection.get("required_approvals", 0) or 0), 0)
         approval_count = sum(
-            str(item.get("state", "")).upper() == "APPROVED" for item in latest_reviews.values()
+            str(item.get("state", "")).upper() == "APPROVED"
+            and (not protected_source or item.get("commit_id") == expected_head_sha)
+            for item in latest_reviews.values()
         )
         if approval_count < required_approvals:
             raise GiteaError(
                 "GITEA_APPROVAL_REQUIRED",
                 f"{required_approvals} approvals required; {approval_count} current",
+            )
+        if protected_source and policy is not None:
+            required = policy.required_status_context
+            if required is not None:
+                statuses = self.client.commit_statuses(repository, expected_head_sha, 1, 100)
+                if len(statuses) == 100:
+                    raise GiteaError(
+                        "GITEA_STATUS_TRUNCATED", "commit status history exceeds the safe bound"
+                    )
+                verify_status = latest_commit_status(statuses, required)
+                if verify_status is None or verify_status.get("status") != "success":
+                    raise GiteaError(
+                        "GITEA_PR_CHECK_MISSING"
+                        if verify_status is None
+                        else "GITEA_PR_CHECK_FAILED"
+                        if verify_status.get("status") in {"failure", "error"}
+                        else "GITEA_PR_CHECK_PENDING",
+                        f"the required {required!r} status is not successful on the exact head",
+                    )
+            return MergeEligibility(
+                repository,
+                base_sha,
+                str(base.get("ref", "")),
+                None,
+                "protected_source",
+                policy.digest,
+                required,
             )
         statuses = self.client.commit_statuses(repository, expected_head_sha, 1, 100)
         if len(statuses) == 100:
@@ -4392,18 +4787,13 @@ class GiteaConnector:
                 "GITEA_STATUS_TRUNCATED", "commit status history exceeds the safe bound"
             )
         for required_context in sorted(required_contexts - {MANAGED_VALIDATION_CONTEXT}):
-            required_status = next(
-                (item for item in statuses if item.get("context") == required_context), None
-            )
+            required_status = latest_commit_status(statuses, required_context)
             if required_status is None or required_status.get("status") != "success":
                 raise GiteaError(
                     "GITEA_REQUIRED_CHECK_BLOCKED",
                     f"required status {required_context!r} is not successful on the exact head",
                 )
-        canonical_status = next(
-            (item for item in statuses if item.get("context") == MANAGED_VALIDATION_CONTEXT),
-            None,
-        )
+        canonical_status = latest_commit_status(statuses, MANAGED_VALIDATION_CONTEXT)
         if canonical_status is None or canonical_status.get("status") != "success":
             raise GiteaError(
                 "GITEA_PR_CHECK_MISSING"
@@ -4448,7 +4838,7 @@ class GiteaConnector:
                 "the required status does not identify a successful canonical "
                 "pull_request run on the exact head",
             )
-        return repository, base_sha, int(run_match[1]), str(base.get("ref", ""))
+        return MergeEligibility(repository, base_sha, str(base.get("ref", "")), int(run_match[1]))
 
     @governed_tool("gitea.pullrequest.merge")
     def pull_request_merge(
@@ -4465,9 +4855,13 @@ class GiteaConnector:
             raise GiteaError("GITEA_TARGET_INVALID", "expected pull request head SHA is invalid")
         if method not in {"merge", "rebase", "rebase-merge", "squash", "fast-forward-only"}:
             raise GiteaError("GITEA_INPUT_INVALID", "merge method is not allowlisted")
-        repository, base_sha, run_id, base_ref = self._require_merge_eligible(
+        eligibility = self._require_merge_eligible(
             context, repository_ref, number, expected_head_sha
         )
+        repository = eligibility.repository
+        base_sha = eligibility.base_sha
+        base_ref = eligibility.base_ref
+        run_id = eligibility.validation_run_id
         before_merge = self.client.pull_request(repository, number)
         before_head = before_merge.get("head") or {}
         before_base = before_merge.get("base") or {}
@@ -4516,10 +4910,18 @@ class GiteaConnector:
                     "pr": number,
                     "headSha": expected_head_sha,
                     "baseSha": base_sha,
-                    "requiredContext": MANAGED_VALIDATION_CONTEXT,
+                    "requiredContext": (
+                        MANAGED_VALIDATION_CONTEXT
+                        if eligibility.validation_mode == "ci_v1"
+                        else eligibility.required_status_context
+                    ),
                     "validationRunId": run_id,
-                    "validationEvent": "pull_request",
-                    "validationConclusion": "success",
+                    "validationEvent": (
+                        "pull_request" if eligibility.validation_mode == "ci_v1" else None
+                    ),
+                    "validationConclusion": (
+                        "success" if eligibility.validation_mode == "ci_v1" else None
+                    ),
                     "mergeMethod": method,
                     "mergeCommitSha": merge_sha,
                     "resultingMainSha": resulting_main_sha,
@@ -4527,7 +4929,23 @@ class GiteaConnector:
                 },
             }
         )
-        return self._envelope(context, merged, source=f"gitea:{repository_ref}")
+        if eligibility.validation_mode == "protected_source":
+            merged["validationMode"] = eligibility.validation_mode
+            merged["auditEvidence"].update(
+                {
+                    "validationMode": eligibility.validation_mode,
+                    "validationPolicyDigest": eligibility.validation_policy_digest,
+                }
+            )
+        warnings: tuple[str, ...] = ()
+        if eligibility.heavy_job_slot != "disabled":
+            merged["auditEvidence"]["heavyJobSlot"] = eligibility.heavy_job_slot
+            if eligibility.heavy_job_slot == "unavailable":
+                warnings = (
+                    "AppOps heavy-job slot was unavailable; merged without that guard "
+                    f"({eligibility.heavy_job_slot_reason})",
+                )
+        return self._envelope(context, merged, source=f"gitea:{repository_ref}", warnings=warnings)
 
     @governed_tool("gitea.branch.delete")
     def branch_delete(
@@ -4700,6 +5118,7 @@ class GiteaConnector:
         )
         runtime = runtime_snapshot()
         upstream = (self.write_client or self.client).upstream_compatibility()
+        policy_drift = self._merge_policy_drift_snapshot()
         snapshot = {
             "status": "ready",
             "component": "gitea-connector",
@@ -4732,12 +5151,24 @@ class GiteaConnector:
                 "merge": "READY"
                 if upstream["compatibility"] == "SUPPORTED" and self.write_client
                 else "UNAVAILABLE",
+                "merge_policy": _MERGE_POLICY_SUBSYSTEM[policy_drift["status"]],
             },
+            # Degraded-but-running: drift refuses merges for the named repositories only
+            # and never turns readiness to 503.
+            "mergePolicyDrift": policy_drift,
         }
         with self._readiness_lock:
             self._readiness_cache = (now, copy.deepcopy(snapshot))
         return snapshot
 
+
+_MERGE_POLICY_SUBSYSTEM = {
+    "READY": "READY",
+    "NOT_CONFIGURED": "NOT_CONFIGURED",
+    "PENDING": "UNVERIFIED",
+    "UNVERIFIED": "UNVERIFIED",
+    "DRIFT": "DEGRADED",
+}
 
 _PAGE_INPUT: dict[str, Any] = {
     "type": "object",
@@ -5125,6 +5556,14 @@ def _write_tool_input_schema(name: str) -> dict[str, Any]:
                 },
                 "description": {"type": "string", "maxLength": 2_000},
                 "private": {"type": "boolean"},
+                "registrationOnly": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": (
+                        "Register an existing readable, nonempty main without changing "
+                        "source, workflows, branch protection or policies."
+                    ),
+                },
                 "autoInit": {
                     "type": "boolean",
                     "const": True,
@@ -5385,7 +5824,7 @@ GITEA_PR_WRITE_TOOLS = tuple(
             }
             else "1.9.0"
             if name in {"gitea.branchprotection.ensure", "gitea.portfolio.governance.apply"}
-            else "1.8.0"
+            else "1.9.0"
             if name == "gitea.repository.create"
             else "1.5.0"
         ),

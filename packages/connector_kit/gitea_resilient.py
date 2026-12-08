@@ -22,7 +22,13 @@ from typing import Any
 import httpx
 
 from .gitea import GiteaClient as BaseGiteaClient
-from .gitea import GiteaError, GiteaSettings, RegisteredRepository, TokenProvider
+from .gitea import (
+    GiteaError,
+    GiteaSettings,
+    RegisteredRepository,
+    TokenProvider,
+    commit_status_order,
+)
 
 GITEA_REQUEST_TIMEOUT_SECONDS = 60.0
 
@@ -260,9 +266,7 @@ class GiteaClient(BaseGiteaClient):
         for item in statuses:
             status_context = str(item.get("context") or "__default__")
             previous = latest_by_context.get(status_context)
-            if previous is None or str(item.get("created_at") or "") > str(
-                previous.get("created_at") or ""
-            ):
+            if previous is None or commit_status_order(item) > commit_status_order(previous):
                 latest_by_context[status_context] = item
         latest_states = {
             str(item.get("status") or "").casefold() for item in latest_by_context.values()

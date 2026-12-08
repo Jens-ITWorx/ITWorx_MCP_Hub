@@ -29,9 +29,15 @@ server the app under test talks to.
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import secrets
 import sys
+from copy import deepcopy
+from functools import partial
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -41,9 +47,12 @@ import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 
+from packages.hub_runtime import read_secret_file  # noqa: E402
 from services.control_api.auth.config import OIDCSettings  # noqa: E402
 from services.control_api.auth.fake_provider import FakeOIDCProvider  # noqa: E402
 from services.control_api.auth.models import ManagementRole  # noqa: E402
+from services.control_api.catalog import CatalogLoader  # noqa: E402
+from services.control_api.contextforge import ContextForgeClient  # noqa: E402
 from services.control_api.contextforge.fake import FakeContextForge  # noqa: E402
 from services.control_api.contextforge.models import ContextForgeSettings  # noqa: E402
 from services.control_api.persistence import (  # noqa: E402
@@ -51,9 +60,11 @@ from services.control_api.persistence import (  # noqa: E402
     create_engine_from_url,
     session_factory,
 )
+from services.runtime import control_api as control_runtime  # noqa: E402
 from services.runtime import web as web_runtime  # noqa: E402
+from services.runtime.common import connector_context  # noqa: E402
 from services.runtime.control_api import build_app as build_control_app  # noqa: E402
-from services.runtime.state_sync import sync_runtime_state  # noqa: E402
+from services.runtime.state_sync import reconcile_runtime_state  # noqa: E402
 from tests.e2e.tls import generate_local_tls_material  # noqa: E402
 
 STATE_DIR = ROOT / ".wp230e2e"
@@ -65,6 +76,81 @@ ROLE_GROUPS: dict[ManagementRole, str] = {
     ManagementRole.OPERATOR: "hub-operator",
     ManagementRole.ADMIN: "hub-admin",
 }
+
+
+def enrollment_connector_fixture(signing_key: bytes) -> httpx.MockTransport:
+    """Fake only the AppOps dependency; exercise the real management invocation path."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        context = connector_context(dict(request.headers), {"server-ops"}, signing_key=signing_key)
+        assert context.environment == "prod"
+        document = json.loads(request.content)
+        assert document["method"] == "tools/call"
+        assert document["jsonrpc"] == "2.0"
+        name = document["params"]["name"]
+        arguments = document["params"]["arguments"]
+        if name == "server.deployment.capabilities":
+            assert arguments == {}
+            data: dict[str, Any] = {
+                "apiVersion": "itworx.enrollment-capabilities/v1",
+                **{
+                    key: {"status": "ready", "blockerCode": ""}
+                    for key in (
+                        "trust",
+                        "targetEnrollment",
+                        "secretBootstrap",
+                        "runtimeDeployment",
+                        "reverseProxyProvisioning",
+                        "tlsProvisioning",
+                        "oidcProvisioning",
+                        "policyProvisioning",
+                        "rollback",
+                        "verification",
+                    )
+                },
+            }
+        elif name == "server.deployment.enrollment.preflight":
+            assert set(arguments) == {"plan"}
+            plan = arguments["plan"]
+            assert plan["application_id"] == "onboarding-probe"
+            assert plan["profile"] == "internal-service"
+            assert plan["revision"] == "a" * 40
+            assert plan["target"]["compose_file"] == ".itworx/deployment.yml"
+            assert plan["storage"]["runtime_uid"] == 10001
+            assert plan["network"]["host_publish"] is False
+            assert plan["secrets"]["additional_secret_refs"] == []
+            data = {
+                "status": "ready",
+                "blockers": [],
+                "warnings": [],
+                "checks": [
+                    {"code": code, "status": "passed", "detail": "private-preflight-canary"}
+                    for code in (
+                        "enrollment_trust",
+                        "controller_identity",
+                        "network",
+                        "autonomous_profile",
+                        "deployment_profile",
+                        "application_identity",
+                        "container_identity",
+                        "secret_store",
+                        "controller_bootstrap_secret",
+                        "controller_target",
+                    )
+                ],
+            }
+        else:
+            raise AssertionError("Only the two read-only enrollment tools belong to this fixture")
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": document["id"],
+                "result": {"structuredContent": data, "isError": False},
+            },
+        )
+
+    return httpx.MockTransport(respond)
 
 
 def _origin(port: int) -> str:
@@ -92,14 +178,43 @@ def run_control_api(port: int, oidc_port: int, web_port: int) -> None:
     os.environ["WP230E2E_CONTEXTFORGE_TOKEN"] = "fake-token"  # noqa: S105
     os.environ.setdefault("MCP_CLIENT_BINDINGS_JSON", "[]")
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    # This generated key exists only in the offline browser-test state directory.
+    # Both sides use the production identity assertion implementation unchanged.
+    fixture_key = secrets.token_hex(32)
+    fixture_key_path = STATE_DIR / "connector-identity.key"
+    fixture_key_path.write_text(fixture_key, encoding="utf-8")
+    fixture_key_path.chmod(0o600)
+    os.environ["CONNECTOR_IDENTITY_KEY_FILE"] = str(fixture_key_path)
     db_path = STATE_DIR / "control-api.db"
     db_path.unlink(missing_ok=True)
     engine = create_engine_from_url(f"sqlite:///{db_path}")
     Base.metadata.create_all(engine)
     sessions = session_factory(engine)
     issuer = _origin(oidc_port)
-    with sessions() as session, session.begin():
-        sync_runtime_state(session, CATALOG_ROOT, issuer)
+    contextforge_settings = ContextForgeSettings(
+        base_url="https://contextforge.e2e.test",
+        auth_token_env="WP230E2E_CONTEXTFORGE_TOKEN",  # noqa: S106
+    )
+    fake_contextforge = FakeContextForge()
+    bootstrap = ContextForgeClient(contextforge_settings, transport=fake_contextforge.transport())
+    try:
+        reconcile_runtime_state(bootstrap, sessions, CATALOG_ROOT, issuer)
+    finally:
+        bootstrap.close()
+    # The connector double otherwise omits most schemas. Supply the actual
+    # catalog contracts so strict preview checks inspect complete fixture evidence.
+    report = CatalogLoader(CATALOG_ROOT).load()
+    assert report.valid
+    schemas = {
+        item.payload["spec"].get(
+            "connectorToolName", item.payload["spec"]["canonicalName"]
+        ): item.payload["spec"]["inputSchema"]
+        for item in report.documents
+        if item.kind == "ToolManifest"
+    }
+    for gateway_tools in fake_contextforge.tools.values():
+        for tool in gateway_tools:
+            tool["inputSchema"] = deepcopy(schemas[tool["name"]])
 
     oidc_tls = STATE_DIR / "tls-oidc"
     provider_transport = httpx.HTTPTransport(verify=str(oidc_tls / "ca.pem"))
@@ -116,15 +231,31 @@ def run_control_api(port: int, oidc_port: int, web_port: int) -> None:
     app = build_control_app(
         oidc=oidc,
         provider_transport=provider_transport,
-        contextforge_settings=ContextForgeSettings(
-            base_url="https://contextforge.e2e.test",
-            auth_token_env="WP230E2E_CONTEXTFORGE_TOKEN",  # noqa: S106
-        ),
-        contextforge_transport=FakeContextForge().transport(),
+        contextforge_settings=contextforge_settings,
+        contextforge_transport=fake_contextforge.transport(),
         engine=engine,
         catalog_root=CATALOG_ROOT,
     )
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    original_invoke = control_runtime.invoke_read_only_tool
+
+    def invoke_with_fixture(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        request = args[4] if len(args) > 4 else kwargs["request"]
+        if request.tool in {
+            "server.deployment.capabilities",
+            "server.deployment.enrollment.preflight",
+        }:
+            kwargs["transport"] = enrollment_connector_fixture(fixture_key.encode("utf-8"))
+        return original_invoke(*args, **kwargs)
+
+    with (
+        patch.object(control_runtime, "invoke_read_only_tool", invoke_with_fixture),
+        # Equivalent to the production secret mount inside this offline topology;
+        # retain the real reader's containment, mode, size and content checks.
+        patch(
+            "services.runtime.common.read_secret_file", partial(read_secret_file, root=STATE_DIR)
+        ),
+    ):
+        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 
 def worker_readiness_fixture() -> FastAPI:

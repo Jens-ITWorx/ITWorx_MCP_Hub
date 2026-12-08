@@ -21,6 +21,30 @@ JSON_TYPE = sa.JSON().with_variant(postgresql.JSONB(), "postgresql")
 UUID_TYPE = sa.Uuid(as_uuid=True)
 
 
+class RomBuilderActivationCheckpointRow(Base):
+    """One ROMbuilder production watermark; provisioning is intentionally external."""
+
+    __tablename__ = "rombuilder_activation_checkpoint"
+    __table_args__ = (
+        sa.CheckConstraint("id = 1", name="ck_rombuilder_checkpoint_singleton"),
+        sa.CheckConstraint("generation > 0", name="ck_rombuilder_checkpoint_generation"),
+        sa.CheckConstraint(
+            "length(activation_id) = 32", name="ck_rombuilder_checkpoint_activation"
+        ),
+        sa.CheckConstraint("length(receipt_sha256) = 64", name="ck_rombuilder_checkpoint_receipt"),
+        sa.CheckConstraint(
+            "rollback_receipt_sha256 IS NULL OR length(rollback_receipt_sha256) = 64",
+            name="ck_rombuilder_checkpoint_rollback",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=False)
+    generation: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    activation_id: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    receipt_sha256: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    rollback_receipt_sha256: Mapped[str | None] = mapped_column(sa.String(64))
+
+
 class TimestampMixin:
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), default=utc_now, nullable=False

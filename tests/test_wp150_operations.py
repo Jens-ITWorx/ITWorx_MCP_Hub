@@ -150,3 +150,26 @@ class DeploymentBoundaryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_log_records_carry_the_release_version(monkeypatch) -> None:
+    monkeypatch.delenv("APP_VERSION", raising=False)
+    monkeypatch.delenv("HUB_RELEASE_VERSION", raising=False)
+    record = StructuredLogger("test", stream=io.StringIO()).emit("probe", "")
+    assert record["version"] == "1.0.0"
+    monkeypatch.setenv("HUB_RELEASE_VERSION", "1.0.1")
+    assert StructuredLogger("test", stream=io.StringIO()).emit("probe", "")["version"] == "1.0.1"
+    monkeypatch.setenv("APP_VERSION", "explicit")
+    assert StructuredLogger("test", stream=io.StringIO()).emit("probe", "")["version"] == "explicit"
+
+
+def test_log_records_default_to_the_runtime_environment(monkeypatch) -> None:
+    # Same default as services/runtime/state_sync.py; only two services set APP_ENV.
+    monkeypatch.delenv("APP_ENV", raising=False)
+    assert StructuredLogger("test", stream=io.StringIO()).emit("probe", "")["environment"] == (
+        "production"
+    )
+    monkeypatch.setenv("APP_ENV", "development")
+    assert StructuredLogger("test", stream=io.StringIO()).emit("probe", "")["environment"] == (
+        "development"
+    )

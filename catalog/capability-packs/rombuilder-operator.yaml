@@ -1,0 +1,47 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "CapabilityPack",
+  "metadata": {
+    "name": "ROMbuilder Operator",
+    "slug": "rombuilder-operator"
+  },
+  "spec": {
+    "description": "Governed ROM authoring: inspect state, create typed object/warp/trainer/encounter/progression proposals, revise/discard/review drafts, start/status/cancel server-owned Chimera builds, and inspect candidate/playtest readiness.",
+    "allowedRiskClasses": [
+      "R0",
+      "R1",
+      "R2"
+    ],
+    "scopeTemplates": [
+      "hub:catalog:read",
+      "project:{project}:read",
+      "project:{project}:write"
+    ],
+    "toolAllowPatterns": [
+      "project.status.get",
+      "rombuilder.status.get",
+      "rombuilder.authoring.search",
+      "rombuilder.draft.plan",
+      "rombuilder.draft.list",
+      "rombuilder.draft.propose",
+      "rombuilder.authoring.object.propose",
+      "rombuilder.authoring.warp.propose",
+      "rombuilder.authoring.trainer.propose",
+      "rombuilder.authoring.encounter.propose",
+      "rombuilder.authoring.progression.propose",
+      "rombuilder.draft.review",
+      "rombuilder.draft.revise",
+      "rombuilder.draft.discard",
+      "rombuilder.build.status",
+      "rombuilder.chimera.build.preflight",
+      "rombuilder.chimera.build.start",
+      "rombuilder.build.cancel",
+      "rombuilder.candidate.get",
+      "rombuilder.playtest.status"
+    ],
+    "toolDenyPatterns": [],
+    "environmentConstraints": {
+      "productionWrites": true
+    }
+  }
+}

@@ -40,7 +40,13 @@
     "anyio==4.14.2",
     "cryptography==50.0.0",
     "langgraph-sdk==0.4.4",
-    "langgraph==1.2.3"
+    "langgraph==1.2.3",
+    "certifi==2026.10.19",
+    "brotli==1.2.1",
+    "filelock==4.2.1",
+    "dnspython==2.9.2",
+    "msgpack==1.2.4",
+    "oauthlib==4.0.1"
   ],
   "extras": [
     "redis",
@@ -56,10 +62,10 @@
   "python": "3.12",
   "requirements": {
     "build-tools.lock": "4ba5f91f6473fc4fc9971b2353629203099d9409f537895972e60a65890af02f",
-    "production-requirements.lock": "61c96efcbf1efcc4a8a42832d315f10f1e9c6afe9dc39523048c7c58d4dc4af0"
+    "production-requirements.lock": "b8595941ed6822f14a1a9c729e21217ade16eb255ac1919efdaa187ec79ba16e"
   },
   "schema": "itworx.contextforge-candidate-locks/v1",
-  "securityFreshnessOverrideUtc": "2026-10-14T00:00:00Z",
+  "securityFreshnessOverrideUtc": "2026-11-06T00:00:00Z",
   "upstreamCommit": "1e58a0434a78bbdbe1e975abeb0bed1043ff14c1",
   "upstreamFiles": {
     "Containerfile": "2ab0187f3a63eced093a1dec3141ec3e30ef879eb7de0dfd9e4bc5fce33f64f2",

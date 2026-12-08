@@ -10,11 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml  # type: ignore[import-untyped]
+from services.control_api.catalog import load_document
+
+from .connector_appops import PUBLIC_TO_UPSTREAM
+from .platform_readiness import capability_layer
 
 _GITEA_READY_URL = "http://connector-gitea:8080/health/ready"
 _FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
 _MAX_RESPONSE_BYTES = 32 * 1024
+_APPOPS_READY_URL = "http://connector-appops:8080/health/ready"
 
 
 @dataclass(frozen=True)
@@ -27,7 +31,7 @@ class SyntheticSnapshot:
 def expected_gitea_wire_tools(catalog_root: Path) -> frozenset[str]:
     names: set[str] = set()
     for path in sorted((catalog_root / "tools").glob("*.yaml")):
-        value = yaml.safe_load(path.read_text(encoding="utf-8"))
+        value = load_document(path)
         spec = value.get("spec", {}) if isinstance(value, dict) else {}
         if spec.get("connectorType") != "gitea":
             continue
@@ -85,4 +89,50 @@ class GiteaSyntheticMonitor:
             tool_count=tool_count,
             capability_fingerprint=fingerprint,
             upstream="reachable",
+        )
+
+
+class AppOpsSyntheticMonitor:
+    """Compare exact source names to connector evidence, including degraded HTTP 503."""
+
+    def __init__(self) -> None:
+        self.expected_tools = frozenset(PUBLIC_TO_UPSTREAM)
+
+    def probe(self) -> dict[str, Any]:
+        evidence: Any = None
+        request = urllib.request.Request(  # noqa: S310 - fixed internal endpoint
+            _APPOPS_READY_URL, headers={"Accept": "application/json"}, method="GET"
+        )
+        try:
+            try:
+                response = urllib.request.urlopen(request, timeout=5)  # noqa: S310
+            except urllib.error.HTTPError as exc:
+                if exc.code != 503:
+                    raise
+                response = exc
+            with response:
+                raw = response.read(_MAX_RESPONSE_BYTES + 1)
+                if len(raw) <= _MAX_RESPONSE_BYTES and response.status in {200, 503}:
+                    payload = json.loads(raw)
+                    if isinstance(payload, dict):
+                        evidence = payload.get("capabilities")
+        except (OSError, urllib.error.URLError, ValueError, TypeError):
+            pass
+        if not isinstance(evidence, dict):
+            evidence = {}
+        names = evidence.get("tools")
+        valid = (
+            isinstance(names, list)
+            and len(names) <= 2048
+            and all(isinstance(name, str) and len(name) <= 256 for name in names)
+            and len(names) == len(set(names))
+        )
+        return capability_layer(
+            "connector",
+            expected_tools=self.expected_tools,
+            allowed_tools=self.expected_tools,
+            observed_tools=names if valid else None,
+            observed_at=evidence.get("observedAt"),
+            complete=valid and evidence.get("complete") is True,
+            source_revision=evidence.get("sourceRevision"),
         )

@@ -1,0 +1,47 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Chimera Build Start",
+    "slug": "rombuilder-chimera-build-start"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.chimera.build.start",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Start the server-owned generated-source Chimera build flow using the primary pinned build profile. No caller-supplied command, source path or shell is accepted.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "idempotency_key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 3600
+        }
+      },
+      "required": [
+        "idempotency_key"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 120000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "logs",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

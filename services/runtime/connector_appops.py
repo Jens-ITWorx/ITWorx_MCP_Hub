@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -18,6 +20,7 @@ from starlette.routing import Route
 from packages.hub_runtime import read_secret_file
 
 from .common import connector_context, load_connector_identity_key, run_asgi
+from .platform_readiness import capability_layer, validated_revision
 
 UPSTREAM_TO_PUBLIC = {
     "gitea.actions.runners.status": "server.ci.runners.status",
@@ -53,6 +56,128 @@ UPSTREAM_TO_PUBLIC = {
 PUBLIC_TO_UPSTREAM = {value: key for key, value in UPSTREAM_TO_PUBLIC.items()}
 MAX_BODY_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+DISCOVERY_MAX_PAGES = 8
+DISCOVERY_MAX_TOOLS = 2048
+DISCOVERY_MAX_BYTES = 512 * 1024
+DISCOVERY_DEADLINE_SECONDS = 4
+
+
+async def discover_capabilities(
+    client: httpx.AsyncClient, endpoint: str, token: str
+) -> dict[str, Any]:
+    """Bounded, read-only discovery through the configured authenticated MCP origin."""
+    headers = upstream_headers({}, token, has_body=True)
+    total_bytes = 0
+    excluded_count = 0
+
+    async def rpc(method: str, params: dict[str, Any], request_id: int) -> dict[str, Any]:
+        nonlocal total_bytes
+        async with client.stream(
+            "POST",
+            f"{endpoint}/mcp/",
+            headers=headers,
+            json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+            timeout=httpx.Timeout(3, connect=2),
+        ) as response:
+            if response.status_code != 200:
+                raise ValueError("DISCOVERY_UNAVAILABLE")
+            if "application/json" not in response.headers.get("content-type", ""):
+                raise ValueError("DISCOVERY_INCOMPLETE")
+            chunks = bytearray()
+            async for chunk in response.aiter_bytes():
+                total_bytes += len(chunk)
+                if total_bytes > DISCOVERY_MAX_BYTES:
+                    raise ValueError("DISCOVERY_INCOMPLETE")
+                chunks.extend(chunk)
+            document = json.loads(chunks)
+            if (
+                not isinstance(document, dict)
+                or document.get("jsonrpc") != "2.0"
+                or document.get("id") != request_id
+                or "error" in document
+                or not isinstance(document.get("result"), dict)
+            ):
+                raise ValueError("DISCOVERY_INCOMPLETE")
+            return dict(document["result"])
+
+    names: set[str] = set()
+    complete = False
+    try:
+        async with asyncio.timeout(DISCOVERY_DEADLINE_SECONDS):
+            initialized = await rpc(
+                "initialize",
+                {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "itworx-readiness", "version": "1"},
+                },
+                1,
+            )
+            if initialized.get("protocolVersion") != "2025-03-26":
+                raise ValueError("DISCOVERY_INCOMPLETE")
+            headers["MCP-Protocol-Version"] = "2025-03-26"
+            # AppOps deliberately uses stateless HTTP: no shared session or cookies.
+            async with client.stream(
+                "POST",
+                f"{endpoint}/mcp/",
+                headers=headers,
+                json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                timeout=httpx.Timeout(3, connect=2),
+            ) as response:
+                if response.status_code != 202:
+                    raise ValueError("DISCOVERY_INCOMPLETE")
+            cursor: str | None = None
+            cursors: set[str] = set()
+            count = 0
+            for page in range(DISCOVERY_MAX_PAGES):
+                result = await rpc("tools/list", {"cursor": cursor} if cursor else {}, page + 2)
+                tools = result.get("tools")
+                if not isinstance(tools, list):
+                    raise ValueError("DISCOVERY_INCOMPLETE")
+                count += len(tools)
+                if count > DISCOVERY_MAX_TOOLS:
+                    raise ValueError("DISCOVERY_INCOMPLETE")
+                for tool in tools:
+                    if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+                        raise ValueError("DISCOVERY_INCOMPLETE")
+                    if not tool["name"] or len(tool["name"]) > 256:
+                        raise ValueError("DISCOVERY_INCOMPLETE")
+                    if public_name := UPSTREAM_TO_PUBLIC.get(tool["name"]):
+                        if public_name in names:
+                            raise ValueError("DISCOVERY_INCOMPLETE")
+                        names.add(public_name)
+                    else:
+                        excluded_count += 1
+                cursor = result.get("nextCursor")
+                if cursor is None:
+                    complete = True
+                    break
+                if (
+                    not isinstance(cursor, str)
+                    or not cursor
+                    or len(cursor) > 1024
+                    or cursor in cursors
+                ):
+                    raise ValueError("DISCOVERY_INCOMPLETE")
+                cursors.add(cursor)
+    except (TimeoutError, httpx.HTTPError, ValueError, TypeError):
+        pass
+    observed_at = datetime.now(UTC).isoformat()
+    layer = capability_layer(
+        "connector",
+        expected_tools=frozenset(PUBLIC_TO_UPSTREAM),
+        allowed_tools=frozenset(PUBLIC_TO_UPSTREAM),
+        observed_tools=names,
+        observed_at=observed_at,
+        complete=complete,
+        source_revision=validated_revision(os.environ.get("HUB_SOURCE_REVISION")),
+    )
+    return {
+        **layer,
+        "tools": sorted(names),
+        "complete": complete,
+        "excludedUpstreamToolCount": excluded_count,
+    }
 
 
 def upstream_headers(
@@ -143,17 +268,14 @@ def build_application() -> Starlette:
         return JSONResponse({"status": "healthy", "component": "appops-connector"})
 
     async def ready(_: Request) -> JSONResponse:
-        try:
-            response = await client.get(f"{endpoint}/api/health")
-            payload = response.json()
-            ready_state = response.status_code == 200 and isinstance(payload, dict)
-        except (httpx.HTTPError, ValueError, TypeError):
-            ready_state, payload = False, {}
+        discovery = await discover_capabilities(client, endpoint, token)
+        ready_state = discovery["status"] == "healthy"
         return JSONResponse(
             {
                 "status": "ready" if ready_state else "unavailable",
                 "component": "appops-connector",
-                "upstream": payload,
+                "upstream": {"status": "reachable" if discovery["complete"] else "unknown"},
+                "capabilities": discovery,
             },
             status_code=200 if ready_state else 503,
         )
@@ -164,6 +286,7 @@ def build_application() -> Starlette:
             return JSONResponse({"error": "APPOPS_REQUEST_TOO_LARGE"}, status_code=413)
         document: Any = None
         method: str | None = None
+        request_timeout = client.timeout
         if body:
             try:
                 document = json.loads(body)
@@ -171,11 +294,25 @@ def build_application() -> Starlette:
                     raise ValueError("JSON-RPC batches are not accepted")
                 method = document.get("method")
                 if method == "tools/call":
-                    connector_context(
+                    context = connector_context(
                         {str(key).lower(): str(value) for key, value in request.headers.items()},
                         projects,
                         signing_key=signing_key,
                     )
+                    params = document.get("params")
+                    arguments = params.get("arguments") if isinstance(params, dict) else None
+                    if (
+                        context.project_slug == "server-ops"
+                        and context.environment == "prod"
+                        and isinstance(params, dict)
+                        and params.get("name") == "server.operation.request"
+                        and isinstance(arguments, dict)
+                        and arguments.get("action") == "runner.fleet.specialize"
+                        and arguments.get("target") == "tower/runner-fleet-specialized"
+                    ):
+                        # AppOps owns the synchronous bounded controller call (read350).
+                        # This budget changes no authorization and never retries a mutation.
+                        request_timeout = httpx.Timeout(connect=5, write=5, pool=5, read=360)
                 document = rewrite_request(document)
                 body = json.dumps(document, separators=(",", ":")).encode("utf-8")
             except PermissionError:
@@ -190,6 +327,7 @@ def build_application() -> Starlette:
                 f"{endpoint}/mcp/",
                 content=body or None,
                 headers=headers,
+                timeout=request_timeout,
             )
         except httpx.HTTPError:
             return JSONResponse({"error": "APPOPS_UNAVAILABLE"}, status_code=502)

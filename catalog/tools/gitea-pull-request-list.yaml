@@ -6,7 +6,7 @@
     "canonicalName": "gitea.pullrequest.list",
     "version": "1.0.0",
     "connectorType": "gitea",
-    "description": "List pull-request metadata for a registered project repository without modifying it.",
+    "description": "List open pull requests for a registered project repository without modifying it; state and view widen the result.",
     "riskClass": "R1",
     "readOnly": true,
     "idempotent": true,
@@ -15,6 +15,8 @@
       "additionalProperties": false,
       "properties": {
         "repositoryRef": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"},
+        "state": {"type": "string", "enum": ["open", "closed", "all"], "default": "open"},
+        "view": {"type": "string", "enum": ["summary", "full"], "default": "summary"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
         "cursor": {"type": ["string", "null"], "maxLength": 500, "default": null}
       },

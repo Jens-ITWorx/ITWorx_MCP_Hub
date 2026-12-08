@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import type { ClientOnboardingResult, ManagementApiClient, ResourceKind, ResourcePage as ResourcePageRecord, ResourceRecord } from "../contracts";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ClientOnboardingResult, GeneratedClientConfig, ManagementApiClient, PageQuery, ResourceKind, ResourcePage as ResourcePageRecord, ResourceRecord } from "../contracts";
 import { routeTitle } from "../contracts";
 import { safeApiMessage } from "../api";
 import { Breadcrumbs } from "../components/Breadcrumbs";
@@ -16,6 +16,8 @@ import { PolicySimulator } from "./PolicySimulator";
 import { readPreference, writePreference } from "../preferences";
 import { RecentToolRuns } from "../components/RecentToolRuns";
 import { ToolReadinessModal } from "./ToolReadinessModal";
+import { useProjectEnvironments, useProjectOptions } from "../hooks";
+import { refreshLabel, useStatusRefresh } from "../status-refresh";
 
 const descriptions: Record<ResourceKind, string> = {
   projects: "Inspect health, environments and bounded capabilities across registered projects.",
@@ -27,7 +29,44 @@ const descriptions: Record<ResourceKind, string> = {
   audit: "Trace governed requests by project, client, tool, decision and non-secret trace identifier.",
 };
 
-type Feedback = { tone: "info" | "danger"; message: string } | null;
+type Feedback = { tone: "info" | "danger"; message: string; copyText?: string } | null;
+
+/** Kinds whose list endpoint filters by ?project= / ?environment=. */
+const SCOPED_KINDS: ReadonlySet<ResourceKind> = new Set(["servers", "tools", "connectors", "clients", "policies", "audit"]);
+const AUDIT_ROW_CAP = 1000;
+
+/** Secret-free client configuration as copyable JSON (no credential reference is ever present). */
+function configText(value: GeneratedClientConfig): string {
+  return JSON.stringify(value, null, 2);
+}
+
+/** Re-reads the current audit page every 30 s (paused while the tab is hidden) via the shared refresh hook. */
+function AuditAutoRefresh({ api, query, initial, onUpdate }: { api: ManagementApiClient; query: PageQuery; initial: ResourcePageRecord; onUpdate: (value: ResourcePageRecord) => void }) {
+  const read = useCallback(() => api.resource("audit", query), [api, query]);
+  const notStale = useCallback(() => false, []);
+  const { value, status, error } = useStatusRefresh<ResourcePageRecord>(initial, read, notStale);
+  useEffect(() => { if (value && value !== initial) onUpdate(value); }, [value]);
+  return <span className={`freshness freshness-${status}`} role="status" title={error || undefined}>{refreshLabel[status]}</span>;
+}
+
+function FeedbackNotice({ feedback, onDismiss }: { feedback: NonNullable<Feedback>; onDismiss: () => void }) {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  useEffect(() => { setCopyState("idle"); }, [feedback]);
+  const copy = async () => {
+    if (!feedback.copyText) return;
+    try { await navigator.clipboard.writeText(feedback.copyText); setCopyState("copied"); }
+    catch { setCopyState("failed"); }
+  };
+  return <div className={`notice notice-${feedback.tone} resource-feedback`} role={feedback.tone === "danger" ? "alert" : "status"}>
+    <span>{feedback.message}</span>
+    {feedback.copyText ? <pre className="config-preview" tabIndex={0} aria-label="Generated client configuration">{feedback.copyText}</pre> : null}
+    <span className="resource-feedback-actions">
+      {feedback.copyText ? <button type="button" onClick={() => void copy()}>{copyState === "copied" ? "Copied" : "Copy configuration"}</button> : null}
+      {copyState === "failed" ? <small>Copy failed; select the text above instead.</small> : null}
+      <button type="button" aria-label="Dismiss message" onClick={onDismiss}>Dismiss</button>
+    </span>
+  </div>;
+}
 
 export function ResourcePage({ path, kind, api, navigate, onClientCreated }: { path: string; kind: ResourceKind; api: ManagementApiClient; navigate: (next: string) => void; onClientCreated?: (client: ClientOnboardingResult["client"]) => void }) {
   const canDisableClients = useCan("client.disable");
@@ -47,6 +86,10 @@ export function ResourcePage({ path, kind, api, navigate, onClientCreated }: { p
   const initialEnvironment = params.get("environment") ?? "";
   const [testingTool, setTestingTool] = useState<ResourceRecord | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const scoped = SCOPED_KINDS.has(kind);
+  const projectOptions = useProjectOptions(api);
+  const projectEnvironments = useProjectEnvironments(api, initialProject);
+  const environmentOptions = initialEnvironment && !projectEnvironments.includes(initialEnvironment) ? [initialEnvironment, ...projectEnvironments] : projectEnvironments;
   const cursor = cursorStack[cursorStack.length - 1];
   const hasCurrentData = data?.kind === kind;
   const isRefreshing = state === "loading" && hasCurrentData;
@@ -97,6 +140,14 @@ export function ResourcePage({ path, kind, api, navigate, onClientCreated }: { p
     return () => { active = false; };
   }, [api, cursor, initialEnvironment, initialProject, kind, refreshKey, urlFilter]);
 
+  const query = useMemo<PageQuery>(() => ({ filter: urlFilter, cursor, limit: 25, project: initialProject || undefined, environment: initialEnvironment || undefined }), [cursor, initialEnvironment, initialProject, urlFilter]);
+  const changeScope = (project: string, environment: string) => {
+    const next = new URLSearchParams();
+    if (project) next.set("project", project);
+    if (project && environment) next.set("environment", environment);
+    if (urlFilter) next.set("q", urlFilter);
+    navigate(`/${kind}${next.size ? `?${next.toString()}` : ""}`);
+  };
   const nextPage = () => {
     if (data?.page.nextCursor) setCursorStack((stack) => [...stack, data.page.nextCursor]);
   };
@@ -119,7 +170,7 @@ export function ResourcePage({ path, kind, api, navigate, onClientCreated }: { p
     setBusyClientId(id);
     try {
       const value = await api.generatedConfig(id);
-      setFeedback({ tone: "info", message: `Generated configuration for ${value.clientId}: ${value.endpoint} · scopes ${value.scopes.join(", ")}. Secret material is write-only and is not displayed.` });
+      setFeedback({ tone: "info", message: `Generated configuration for ${value.clientId}: ${value.endpoint} · scopes ${value.scopes.join(", ")}. Secret material is write-only and is not displayed.`, copyText: configText(value) });
     } catch (caught) {
       setFeedback({ tone: "danger", message: safeApiMessage(caught) });
     } finally { setBusyClientId(null); }
@@ -132,14 +183,32 @@ export function ResourcePage({ path, kind, api, navigate, onClientCreated }: { p
     <Breadcrumbs path={path} navigate={navigate} />
     <section className="panel resource-page" aria-busy={isRefreshing}>
       <div className="panel-heading resource-heading">
-        <div><p className="eyebrow">Management workspace</p><h2>{routeTitle(basePath(path))}</h2><p className="resource-description">{descriptions[kind]}</p></div>
+        <div><p className="eyebrow">Management workspace</p><h2>{routeTitle(basePath(path))}</h2><p className="resource-description">{descriptions[kind]}</p>{kind === "audit" ? <AuditAutoRefresh key={JSON.stringify(query)} api={api} query={query} initial={data} onUpdate={setData} /> : null}</div>
         <span className="record-count"><strong>{data.page.total}</strong><small>total · server paginated</small></span>
       </div>
+      <div aria-live="polite" className="resource-feedback-region">{feedback ? <FeedbackNotice feedback={feedback} onDismiss={() => setFeedback(null)} /> : null}</div>
       <div className="resource-toolbar">
         <label className="filter-field">
           <span>Filter records</span>
           <span className="filter-input-wrap"><Icon name="search" size={16} /><input value={filterInput} onChange={(event) => setFilterInput(event.target.value)} placeholder={kind === "audit" ? "Project, client, tool or trace" : "Name, project or capability"} />{filterInput ? <button type="button" className="filter-clear" onClick={() => setFilterInput("")} aria-label="Clear filter">×</button> : null}</span>
         </label>
+        {scoped ? <div className="scope-filters" role="group" aria-label="Scope">
+          <label className="filter-field">
+            <span>Project</span>
+            <select value={initialProject} onChange={(event) => changeScope(event.target.value, "")}>
+              <option value="">All projects</option>
+              {initialProject && !projectOptions.some((item) => item.id === initialProject) ? <option value={initialProject}>{initialProject}</option> : null}
+              {projectOptions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <label className="filter-field">
+            <span>Environment</span>
+            <select value={initialEnvironment} onChange={(event) => changeScope(initialProject, event.target.value)} disabled={!initialProject}>
+              <option value="">{initialProject ? "All environments" : "Select a project first"}</option>
+              {environmentOptions.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </label>
+        </div> : null}
         <div className="table-controls" role="group" aria-label="Table density">
           <span>Density</span>
           <button className={density === "comfortable" ? "button button-small active" : "button button-small button-secondary"} aria-pressed={density === "comfortable"} onClick={() => changeDensity("comfortable")}>Comfortable</button>
@@ -149,15 +218,15 @@ export function ResourcePage({ path, kind, api, navigate, onClientCreated }: { p
       <div className={isRefreshing ? "resource-results results-refreshing" : "resource-results"}>
         {isRefreshing ? <span className="refresh-indicator" role="status"><span className="spinner spinner-small" aria-hidden="true" />Updating results…</span> : null}
         {state === "error" ? <div className="notice notice-danger" role="alert"><span>{error}</span><button type="button" onClick={retry}>Retry</button></div> : null}
+        {kind === "audit" && data.page.capped ? <div className="notice notice-info" role="note">Showing the latest {AUDIT_ROW_CAP} events. Narrow by project, environment or filter text to see older events.</div> : null}
         {data.rows.length === 0
-          ? <div className="empty-line"><span aria-hidden="true">○</span><span><strong>No matching records</strong><small>{urlFilter ? "Clear or broaden the current filter." : "Nothing has been registered in this workspace yet."}</small></span></div>
+          ? <div className="empty-line"><span aria-hidden="true">○</span><span><strong>No matching records</strong><small>{urlFilter || initialProject || initialEnvironment ? "Clear or broaden the current filter or scope." : kind === "audit" ? "No governed requests have been recorded yet." : "Nothing has been registered in this workspace yet."}</small></span></div>
           : <DataTable data={data} kind={kind} density={density} visibleColumns={visibleColumns} onClientAction={action} onConfig={config} onTest={setTestingTool} navigate={navigate} busyClientId={busyClientId} />}
       </div>
       <div className="pagination">
         <span>Showing {data.rows.length} of {data.page.total}</span>
         <div><button className="button button-small button-secondary" aria-label="Previous page" onClick={previousPage} disabled={isRefreshing || cursorStack.length <= 1} title={cursorStack.length <= 1 ? "No previous page" : "Load previous page"}>Previous</button><button className="button button-small button-secondary" aria-label="Next page" onClick={nextPage} disabled={isRefreshing || !data.page.nextCursor} title={!data.page.nextCursor ? "No next page" : "Load next page"}>Next <Icon name="arrow" size={13} /></button></div>
       </div>
-      {feedback ? <div className={`notice notice-${feedback.tone}`} role={feedback.tone === "danger" ? "alert" : "status"}>{feedback.message}</div> : null}
     </section>
     {kind === "tools" ? <><RecentToolRuns api={api} navigate={navigate} /><CatalogWorkflow api={api} initialProject={initialProject} /></> : null}
     {kind === "policies" ? <PolicySimulator api={api} /> : null}

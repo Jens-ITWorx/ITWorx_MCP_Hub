@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
 import re
 import stat
+import threading
+import time
 from collections.abc import AsyncIterator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -16,7 +19,6 @@ from urllib.parse import urlparse
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import httpx
-import yaml  # type: ignore[import-untyped]
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
@@ -31,7 +33,7 @@ from services.control_api.auth.errors import AuthError
 from services.control_api.auth.models import AuthenticatedPrincipal, PrincipalKind
 from services.control_api.auth.router import build_auth_router
 from services.control_api.authz import InsufficientRole, check_role
-from services.control_api.catalog import CatalogLoader
+from services.control_api.catalog import CatalogLoader, load_document
 from services.control_api.clients import build_client_router
 from services.control_api.contextforge import ContextForgeClient, ContextForgeSettings
 from services.control_api.persistence import create_engine_from_url, session_factory
@@ -50,7 +52,21 @@ from .audit import SqlAlchemyAuditLog
 from .client_service import PersistentClientService
 from .common import hub_database_url, identity_assertion, load_connector_identity_key, run_asgi
 from .dataplane import _policy_engine
+from .platform_operations import appops_readiness
+from .project_reconcile import ProjectReconcileError, apply_project, preview_project
+from .reconcile_lock import ReconcileLockError
+from .release_progress import release_progress
+from .rombuilder_activation_admission import (
+    MAX_ADMISSION_BYTES,
+    MAX_BOOTSTRAP_BYTES,
+    ActivationAdmissionError,
+    activation_context,
+    admit_activation,
+    bootstrap_activation,
+    canonical_json,
+)
 from .state_sync import CONNECTOR_GATEWAYS, reconcile_runtime_state
+from .synthetic_monitor import AppOpsSyntheticMonitor
 
 
 class ClientLister(Protocol):
@@ -68,6 +84,8 @@ RESOURCE_FOLDERS = {
     "policies": "policies",
 }
 
+_READINESS_REFRESH_SECONDS = 60
+_READINESS_STALE_SECONDS = 300
 CONNECTOR_GATEWAY_BY_TYPE = {
     slug.removeprefix("itworx-"): slug for slug, _url in CONNECTOR_GATEWAYS
 }
@@ -102,6 +120,15 @@ class ToolInvokeRequest(ToolReadinessRequest):
     """The management console can invoke only cataloged read-only tools."""
 
 
+class ProjectCatalogPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ProjectCatalogApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    plan_hash: str = Field(alias="planHash", pattern=r"^[0-9a-f]{64}$")
+
+
 def read_backup_status(path: Path, *, now: datetime | None = None) -> dict[str, Any]:
     """Read a bounded operator-produced status projection, never backup contents."""
 
@@ -119,12 +146,26 @@ def read_backup_status(path: Path, *, now: datetime | None = None) -> dict[str, 
         value = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(value, dict) or value.get("schemaVersion") != "1":
             return unknown
+        if value.get("placeholder") is True:
+            # The repository's example file: nothing has been configured, which
+            # is not the same as a failing backup.
+            return {
+                **unknown,
+                "detail": "Backup status is not configured: set BACKUP_STATUS_DIR_HOST to the "
+                "directory the backup job publishes backup-status.json into.",
+            }
         completed = datetime.fromisoformat(str(value.get("completedAt", "")))
         if completed.tzinfo is None or completed.utcoffset() is None:
             return unknown
         restore_verified = value.get("restoreVerified") is True
         artifact_count = int(value.get("artifactCount", 0))
-        if not restore_verified or not 1 <= artifact_count <= 1000:
+        artifacts = value.get("artifacts")
+        if (
+            not restore_verified
+            or not 1 <= artifact_count <= 1000
+            or not isinstance(artifacts, list)
+            or len(artifacts) != artifact_count
+        ):
             return {
                 **unknown,
                 "state": "degraded",
@@ -135,25 +176,44 @@ def read_backup_status(path: Path, *, now: datetime | None = None) -> dict[str, 
         age = (now or datetime.now(UTC)) - completed.astimezone(UTC)
         stale_after = timedelta(hours=int(os.environ.get("HUB_BACKUP_STALE_AFTER_HOURS", "26")))
         stale = age > stale_after or age < timedelta(minutes=-5)
+        # A dead scheduler writes nothing, so a missed run shows up through age
+        # alone, well before the promotion gate's limit. Off until a schedule exists.
+        overdue_after = timedelta(hours=int(os.environ.get("HUB_BACKUP_OVERDUE_AFTER_HOURS", "0")))
+        overdue = overdue_after > timedelta(0) and age > overdue_after
+        if stale:
+            detail = "Latest backup is restore-verified but older than the freshness target."
+        elif overdue:
+            detail = (
+                "Latest backup is restore-verified, but a scheduled run appears to have "
+                "been missed. Check the AppOps controller's backup status."
+            )
+        else:
+            detail = "Latest backup and isolated restore verification succeeded."
         return {
-            "state": "degraded" if stale else "healthy",
+            "state": "degraded" if stale or overdue else "healthy",
             "lastSuccessfulAt": completed.astimezone(UTC).isoformat(),
-            "detail": (
-                "Latest backup is restore-verified but older than the freshness target."
-                if stale
-                else "Latest backup and isolated restore verification succeeded."
-            ),
+            "detail": detail,
             "restoreVerified": True,
             "artifactCount": artifact_count,
         }
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    except OSError as error:
+        if error.errno == errno.ESTALE:
+            # A single-file bind keeps the replaced inode; only a directory bind
+            # sees the publisher's atomic replacement.
+            return {
+                **unknown,
+                "detail": "The backup status file was replaced behind a file mount. "
+                "Mount its directory instead.",
+            }
+        return unknown
+    except (ValueError, TypeError, json.JSONDecodeError):
         return unknown
 
 
 def _documents(root: Path, folder: str) -> list[dict[str, Any]]:
     values: list[dict[str, Any]] = []
     for path in sorted((root / folder).glob("*.yaml")):
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = load_document(path)
         if isinstance(document, dict):
             values.append(document)
     return values
@@ -294,7 +354,6 @@ _ALLOW_DECISIONS = frozenset(
     {
         Decision.ALLOW,
         Decision.ALLOW_WITH_PREVIEW,
-        Decision.ALLOW_WITH_APPROVAL,
         Decision.ALLOW_IF_CONDITIONS,
     }
 )
@@ -807,6 +866,27 @@ def invoke_read_only_tool(
         max(float(tool_spec.get("limits", {}).get("timeoutMs", 10000)) / 1000, 1.0),
         20.0,
     )
+    if connector_type == "rombuilder":
+        try:
+            from .rombuilder_activation_runtime import build_rombuilder_activation_guard
+
+            build_rombuilder_activation_guard(sessions).require_active()
+        except Exception:
+            audit_failed = False
+            try:
+                governance.finish(
+                    context,
+                    trace,
+                    started,
+                    outcome="error",
+                    error_code="ROMBUILDER_ACTIVATION_DENIED",
+                )
+            except Exception:
+                audit_failed = True
+            raise HTTPException(
+                status_code=503 if audit_failed else 409,
+                detail="ROMbuilder activation is not currently admitted",
+            ) from None
     try:
         with httpx.Client(
             transport=transport, timeout=timeout_seconds, follow_redirects=False
@@ -989,6 +1069,66 @@ def build_app(
     )
     engine = engine or create_engine_from_url(hub_database_url())
     sessions = session_factory(engine)
+    # (monotonic time, count): the denial total scans the whole audit table, and
+    # the dashboard already tells clients its data may be 60 seconds old.
+    denial_count_cache: list[tuple[float, int]] = []
+    # Latest live connector readiness per gateway, shared by the dashboard and
+    # /api/operations/check. Refreshed in the background so a slow connector
+    # never blocks a dashboard load.
+    readiness_cache: dict[str, tuple[datetime, dict[str, Any]]] = {}
+    readiness_refresh_lock = threading.Lock()
+    readiness_refreshing: list[bool] = [False]
+
+    def _store_readiness(checks: dict[str, dict[str, Any]]) -> None:
+        observed = datetime.now(UTC)
+        for slug, observation in checks.items():
+            readiness_cache[slug] = (
+                observed,
+                {key: observation[key] for key in ("reachable", "status", "detail")},
+            )
+
+    def _refresh_readiness_in_background() -> None:
+        with readiness_refresh_lock:
+            if readiness_refreshing[0]:
+                return
+            readiness_refreshing[0] = True
+
+        def run() -> None:
+            try:
+                slugs = sorted(CONNECTOR_READINESS_URL_BY_SLUG)
+                with ThreadPoolExecutor(max_workers=min(8, max(1, len(slugs)))) as pool:
+                    results = list(pool.map(_direct_connector_readiness, slugs))
+                _store_readiness(dict(zip(slugs, results, strict=True)))
+            finally:
+                readiness_refreshing[0] = False
+
+        threading.Thread(target=run, name="connector-readiness", daemon=True).start()
+
+    def _cached_readiness(gateway_slug: str | None) -> dict[str, Any]:
+        now = datetime.now(UTC)
+        if not readiness_cache or any(
+            (now - observed).total_seconds() > _READINESS_REFRESH_SECONDS
+            for observed, _ in readiness_cache.values()
+        ):
+            _refresh_readiness_in_background()
+        cached = readiness_cache.get(gateway_slug or "")
+        if cached is None:
+            return {
+                "state": "unknown",
+                "detail": "Live connector readiness has not been measured yet.",
+                "observedAt": None,
+                "source": "not-probed",
+            }
+        observed, observation = cached
+        stale = (now - observed).total_seconds() > _READINESS_STALE_SECONDS
+        state = "unknown" if stale else ("healthy" if observation["reachable"] else "unavailable")
+        return {
+            "state": state,
+            "detail": ("Stale: " if stale else "") + str(observation["detail"]),
+            "observedAt": observed.isoformat(),
+            "source": "probed",
+        }
+
     loader = CatalogLoader(
         catalog_root,
         public_base_url=os.environ.get("HUB_PUBLIC_MCP_URL", "https://mcp.example.com"),
@@ -1003,7 +1143,7 @@ def build_app(
         public_host=public_host,
     )
     backup_status_path = Path(
-        os.environ.get("HUB_BACKUP_STATUS_FILE", "/var/lib/itworx/backup-status.json")
+        os.environ.get("HUB_BACKUP_STATUS_FILE", "/var/lib/itworx/backup-status/backup-status.json")
     )
 
     @asynccontextmanager
@@ -1017,7 +1157,7 @@ def build_app(
 
     app = FastAPI(
         title="ITWorx MCP Hub control API",
-        version=os.environ.get("HUB_RELEASE_VERSION", "1.0.0-rc"),
+        version=os.environ.get("HUB_RELEASE_VERSION", "1.0.0"),
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -1042,9 +1182,82 @@ def build_app(
             return {"status": "not-ready", "component": "control-api"}
         return {"status": "ready", "component": "control-api"}
 
+    async def bounded_internal_body(request: Request, limit: int) -> bytes:
+        """Read fixed internal JSON requests without buffering an unbounded body."""
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json" or request.headers.get("content-encoding"):
+            raise HTTPException(status_code=400, detail="activation request is invalid")
+        declared = request.headers.get("content-length")
+        if declared is not None:
+            try:
+                if not 0 <= int(declared) <= limit:
+                    raise ValueError
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=413, detail="activation request is too large"
+                ) from exc
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > limit:
+                raise HTTPException(status_code=413, detail="activation request is too large")
+            raw.extend(chunk)
+        return bytes(raw)
+
+    @app.get("/internal/rombuilder/activation/context")
+    async def rombuilder_activation_context(request: Request) -> Response:
+        intents = request.headers.getlist("x-itworx-rombuilder-context-intent")
+        signatures = request.headers.getlist("x-itworx-rombuilder-context-mac")
+        if len(intents) != 1 or len(signatures) != 1:
+            raise HTTPException(status_code=403, detail="ROMbuilder activation context denied")
+        if request.url.query or request.headers.get("content-encoding"):
+            raise HTTPException(status_code=400, detail="activation request is invalid")
+        async for chunk in request.stream():
+            if chunk:
+                raise HTTPException(status_code=400, detail="activation request is invalid")
+        try:
+            envelope = activation_context(intents[0], signatures[0], catalog_root=catalog_root)
+            return Response(content=canonical_json(envelope), media_type="application/json")
+        except ActivationAdmissionError:
+            raise HTTPException(
+                status_code=403, detail="ROMbuilder activation context denied"
+            ) from None
+
+    @app.post("/internal/rombuilder/activation/bootstrap")
+    async def rombuilder_activation_bootstrap(request: Request) -> dict[str, str]:
+        try:
+            raw = await bounded_internal_body(request, MAX_BOOTSTRAP_BYTES)
+            return bootstrap_activation(raw, sessions)
+        except ActivationAdmissionError as exc:
+            raise HTTPException(
+                status_code=403, detail="ROMbuilder activation bootstrap denied"
+            ) from exc
+
+    @app.post("/internal/rombuilder/activation/admit")
+    async def rombuilder_activation_admit(request: Request) -> Response:
+        mac_headers = request.headers.getlist("x-itworx-rombuilder-admission")
+        if len(mac_headers) != 1:
+            raise HTTPException(status_code=403, detail="ROMbuilder activation admission denied")
+        try:
+            raw = await bounded_internal_body(request, MAX_ADMISSION_BYTES)
+            envelope = admit_activation(
+                raw,
+                mac_header=mac_headers[0],
+                sessions=sessions,
+                catalog_root=catalog_root,
+            )
+            return Response(
+                content=canonical_json(envelope),
+                media_type="application/json",
+                status_code=200,
+            )
+        except ActivationAdmissionError as exc:
+            raise HTTPException(
+                status_code=403, detail="ROMbuilder activation admission denied"
+            ) from exc
+
     @app.get("/version")
     def version() -> dict[str, str]:
-        return {"version": os.environ.get("HUB_RELEASE_VERSION", "1.0.0-rc")}
+        return {"version": os.environ.get("HUB_RELEASE_VERSION", "1.0.0")}
 
     def authenticate(request: Request) -> AuthenticatedPrincipal:
         """Verify the session is valid and carries at least one recognized
@@ -1596,33 +1809,36 @@ def build_app(
         for item in _documents(catalog_root, "connectors"):
             registration_state, _registration_detail = _catalog_registration_health(item)
             slug = str(item.get("metadata", {}).get("slug", "unknown"))[:128]
+            readiness = _cached_readiness(
+                CONNECTOR_GATEWAY_BY_TYPE.get(str(item.get("spec", {}).get("connectorType", "")))
+            )
             connectors.append(
                 {
                     "id": slug,
                     "name": item.get("metadata", {}).get("name", "Unknown"),
                     "project": "registered",
-                    "state": "unknown",
-                    "detail": (
-                        "Catalog registration is known; live connector "
-                        "readiness has not been measured on the dashboard."
-                    ),
+                    "state": readiness["state"],
+                    "detail": readiness["detail"],
                     "registrationState": "registered"
                     if registration_state == "healthy"
                     else "invalid",
-                    "readiness": {
-                        "state": "unknown",
-                        "detail": "Open connector detail for an allowlisted readiness observation.",
-                        "observedAt": None,
-                        "source": "not-probed",
-                    },
+                    "readiness": readiness,
                 }
             )
-        with sessions() as session:
-            denial_count = session.scalar(
-                select(func.count(AuditEventRow.id)).where(
-                    AuditEventRow.outcome.in_(("denied", "rate_limited"))
+        cached_denials = denial_count_cache[-1] if denial_count_cache else None
+        if cached_denials is not None and time.monotonic() - cached_denials[0] < 60:
+            denial_count = cached_denials[1]
+        else:
+            with sessions() as session:
+                denial_count = int(
+                    session.scalar(
+                        select(func.count(AuditEventRow.id)).where(
+                            AuditEventRow.outcome.in_(("denied", "rate_limited"))
+                        )
+                    )
+                    or 0
                 )
-            )
+            denial_count_cache[:] = [(time.monotonic(), denial_count)]
         drift: dict[str, Any] = {
             "count": 0,
             "projects": [],
@@ -1652,7 +1868,7 @@ def build_app(
             "activeClients": len([item for item in clients.list() if item.status == "enabled"]),
             "backup": read_backup_status(backup_status_path),
             "version": {
-                "application": os.environ.get("HUB_RELEASE_VERSION", "1.0.0-rc"),
+                "application": os.environ.get("HUB_RELEASE_VERSION", "1.0.0"),
                 "schema": os.environ.get("HUB_SCHEMA_VERSION", "0004"),
             },
         }
@@ -2027,12 +2243,23 @@ def build_app(
     def operation_summary(_: Any = require_dashboard_read) -> dict[str, Any]:
         return operations_snapshot(sessions, backup_status_path)
 
+    @app.post("/api/operations/appops-readiness")
+    def platform_readiness(_: Any = require_operations_check) -> dict[str, Any]:
+        return appops_readiness(catalog_root, contextforge, AppOpsSyntheticMonitor())
+
+    @app.get("/api/operations/release-progress")
+    def platform_release(_: Any = require_dashboard_read) -> dict[str, object]:
+        return release_progress(
+            Path(os.environ.get("HUB_RELEASE_RECORD_FILE", "/var/lib/itworx/release-record.json"))
+        )
+
     @app.post("/api/operations/check")
     def operation_check(_: Any = require_operations_check) -> dict[str, Any]:
         checks = {
             slug: _direct_connector_readiness(slug)
             for slug in sorted(CONNECTOR_READINESS_URL_BY_SLUG)
         }
+        _store_readiness(checks)
         registrations = _documents(catalog_root, "connectors")
         for gateway_slug, observation in checks.items():
             refs = [
@@ -2093,6 +2320,7 @@ def build_app(
         offset = decode_page_cursor(cursor) if cursor else 0
         documents: list[dict[str, Any]] = []
         rows: list[dict[str, Any]]
+        audit_capped = False
         if kind == "clients":
             onboarding_stages: dict[str, str] = {}
             with sessions() as session:
@@ -2156,10 +2384,25 @@ def build_app(
             # way as every other kind below -- bounded audit browsing, not
             # unbounded history search (see _AUDIT_FETCH_CAP).
             with sessions() as session:
+                # Only the listed columns: a full row also carries the policy trace
+                # and argument JSON, which this view never shows.
                 audit_statement = (
-                    select(AuditEventRow, ProjectRow.slug, EnvironmentRow.name)
+                    select(
+                        AuditEventRow.id,
+                        AuditEventRow.event_type,
+                        AuditEventRow.outcome,
+                        AuditEventRow.tool_name,
+                        AuditEventRow.occurred_at,
+                        AuditEventRow.policy_decision,
+                        AuditEventRow.trace_id,
+                        ProjectRow.slug,
+                        EnvironmentRow.name,
+                        ClientRow.subject,
+                        ClientRow.record_metadata,
+                    )
                     .join(ProjectRow, ProjectRow.id == AuditEventRow.project_id)
                     .outerjoin(EnvironmentRow, EnvironmentRow.id == AuditEventRow.environment_id)
+                    .outerjoin(ClientRow, ClientRow.id == AuditEventRow.client_id)
                     .order_by(AuditEventRow.occurred_at.desc(), AuditEventRow.id.desc())
                 )
                 if project is not None:
@@ -2167,21 +2410,43 @@ def build_app(
                 if environment is not None:
                     audit_statement = audit_statement.where(EnvironmentRow.name == environment)
                 audit_rows = session.execute(audit_statement.limit(_AUDIT_FETCH_CAP)).all()
+                audit_capped = len(audit_rows) >= _AUDIT_FETCH_CAP
                 rows = [
                     {
-                        "id": str(event.id),
-                        "name": event.event_type,
-                        "status": "healthy" if event.outcome == "success" else "degraded",
+                        "id": str(event_id),
+                        "name": event_type,
+                        "status": "healthy" if outcome == "success" else "degraded",
                         "summary": (
-                            f"{event.tool_name or 'mcp.request'}; {event.outcome}; "
-                            f"{event.occurred_at.isoformat()}"
+                            f"{tool_name or 'mcp.request'}; {outcome}; {occurred_at.isoformat()}"
                         ),
                         "project": project_slug,
                         "environment": environment_name,
-                        "decision": event.policy_decision,
-                        "traceId": event.trace_id,
+                        "decision": policy_decision,
+                        "traceId": trace_id,
+                        "occurredAt": occurred_at.isoformat(),
+                        "tool": tool_name,
+                        "outcome": outcome,
+                        "client": (
+                            str(client_metadata.get("name") or client_subject)
+                            if client_subject is not None
+                            else None
+                        )
+                        if isinstance(client_metadata, dict)
+                        else client_subject,
                     }
-                    for event, project_slug, environment_name in audit_rows
+                    for (
+                        event_id,
+                        event_type,
+                        outcome,
+                        tool_name,
+                        occurred_at,
+                        policy_decision,
+                        trace_id,
+                        project_slug,
+                        environment_name,
+                        client_subject,
+                        client_metadata,
+                    ) in audit_rows
                 ]
         else:
             folder = RESOURCE_FOLDERS.get(kind)
@@ -2472,6 +2737,9 @@ def build_app(
                 "environment",
                 "canonicalName",
                 "traceId",
+                "tool",
+                "outcome",
+                "client",
             )
             rows = [
                 item
@@ -2488,7 +2756,11 @@ def build_app(
             "kind": kind,
             "generatedAt": datetime.now(UTC).isoformat(),
             "rows": page_rows,
-            "page": {"total": total, "nextCursor": next_cursor},
+            "page": {
+                "total": total,
+                "nextCursor": next_cursor,
+                **({"capped": True} if audit_capped else {}),
+            },
         }
 
     @app.post("/api/policies/simulate")
@@ -2518,6 +2790,29 @@ def build_app(
             principal,
             load_connector_identity_key(),
         )
+
+    @app.post("/api/catalog/projects/{project}/preview")
+    def scoped_catalog_preview(
+        project: str, payload: ProjectCatalogPreviewRequest, _: Any = require_catalog_preview
+    ) -> dict[str, Any]:
+        try:
+            return preview_project(contextforge, sessions, catalog_root, project)
+        except ProjectReconcileError as exc:
+            raise HTTPException(
+                status_code=409, detail="project catalog preview unavailable"
+            ) from exc
+
+    @app.post("/api/catalog/projects/{project}/apply")
+    def scoped_catalog_apply(
+        project: str, payload: ProjectCatalogApplyRequest, _: Any = require_catalog_apply
+    ) -> dict[str, Any]:
+        try:
+            return apply_project(contextforge, sessions, catalog_root, project, payload.plan_hash)
+        except ProjectReconcileError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="project catalog changed or could not be verified; preview again",
+            ) from exc
 
     @app.post("/api/catalog/preview")
     def catalog_preview(
@@ -2549,12 +2844,17 @@ def build_app(
         }
         if project not in projects:
             raise HTTPException(status_code=404, detail="requested project is not registered")
-        reconcile_runtime_state(
-            contextforge,
-            sessions,
-            catalog_root,
-            str(oidc.issuer),
-        )
+        try:
+            reconcile_runtime_state(
+                contextforge,
+                sessions,
+                catalog_root,
+                str(oidc.issuer),
+            )
+        except ReconcileLockError as exc:
+            raise HTTPException(
+                status_code=409, detail="catalog reconciliation is active; preview again"
+            ) from exc
         return {"accepted": True, "message": "Catalog reconciliation completed and verified."}
 
     return app

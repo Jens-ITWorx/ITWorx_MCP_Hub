@@ -58,7 +58,7 @@ test.describe("authentication", () => {
       delete headers["x-csrf-token"];
       await route.continue({ headers });
     });
-    await page.getByLabel("Project").selectOption({ index: 0 });
+    await page.locator(".workflow-panel", { has: page.getByRole("heading", { name: "Policy simulator" }) }).getByLabel("Project").selectOption({ index: 0 });
     await page.getByRole("button", { name: "Explain decision" }).click();
     await expect(page.getByRole("alert")).toBeVisible();
     // No decision card was rendered from an unauthenticated-CSRF response.

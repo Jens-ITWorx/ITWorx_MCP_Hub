@@ -25,7 +25,7 @@ test.describe("mobile operator shell", () => {
 
     await drawer.getByRole("link", { name: "ITWorx MCP Hub" }).focus();
     await page.keyboard.press("Shift+Tab");
-    await expect(drawer.getByRole("link", { name: "Platform" })).toBeFocused();
+    await expect(drawer.getByRole("link", { name: "Account" })).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(drawer.getByRole("link", { name: "ITWorx MCP Hub" })).toBeFocused();
 
@@ -51,7 +51,7 @@ test.describe("mobile operator shell", () => {
     expect(metrics.overflowY).toBe("auto");
     expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
     await drawer.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-    await expect(drawer.getByRole("link", { name: "Platform" })).toBeInViewport();
+    await expect(drawer.getByRole("link", { name: "Account" })).toBeInViewport();
   });
 
   test("Quick Jump searches grouped entities with keyboard control and never requests audit for a viewer", async ({ page }, testInfo) => {

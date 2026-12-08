@@ -1,0 +1,44 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "Policy",
+  "metadata": {
+    "name": "043 ROMbuilder Governed Operations",
+    "slug": "043-rombuilder-governed-operations"
+  },
+  "spec": {
+    "priority": 43,
+    "description": "Allow only bounded ROMbuilder R2 mutations for the bound production ROMbuilder project; ROMbuilder independently enforces unapproved typed or generic proposal creation, exact digest-bound review/revise/discard controls, server-owned Chimera build commands, idempotency and exact managed-job cancellation.",
+    "match": {
+      "project": "rombuilder",
+      "environmentClassifications": [
+        "production"
+      ],
+      "connectors": [
+        "rombuilder"
+      ],
+      "riskClasses": [
+        "R2"
+      ],
+      "toolPatterns": [
+        "rombuilder.draft.propose",
+        "rombuilder.authoring.object.propose",
+        "rombuilder.authoring.warp.propose",
+        "rombuilder.authoring.trainer.propose",
+        "rombuilder.authoring.encounter.propose",
+        "rombuilder.authoring.progression.propose",
+        "rombuilder.draft.review",
+        "rombuilder.draft.revise",
+        "rombuilder.draft.discard",
+        "rombuilder.chimera.build.start",
+        "rombuilder.build.cancel"
+      ]
+    },
+    "conditions": {
+      "requireEnabledClient": true,
+      "requireBinding": true,
+      "maxArgumentBytes": 65536
+    },
+    "decision": "allow_if_conditions",
+    "terminal": true
+  }
+}

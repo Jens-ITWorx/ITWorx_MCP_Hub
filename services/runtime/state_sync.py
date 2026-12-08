@@ -8,13 +8,16 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-import yaml  # type: ignore[import-untyped]
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, TypeAdapter
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from services.control_api.catalog import CatalogLoader
+from packages.hub_runtime.rombuilder_activation import ActivationReceiptError, VerifiedActivation
+from services.control_api.catalog import CatalogLoader, load_document
 from services.control_api.contextforge import ContextForgeClient
+from services.control_api.contextforge.client import (
+    ROMBUILDER_PRODUCTION_SERVER_ID,
+)
 from services.control_api.contextforge.models import (
     GatewayDesiredState,
     GatewayHandle,
@@ -30,9 +33,19 @@ from services.control_api.persistence.models import (
     VirtualServerRow,
 )
 from services.control_api.persistence.seed import seed_database
+from services.runtime.rombuilder_activation_runtime import (
+    build_rombuilder_activation_guard,
+)
 
 from .common import deterministic_id, load_json_environment
-from .mcp_server import WORKFLOW_PROMPTS
+from .reconcile_lock import reconciliation_lock
+
+try:
+    from .workflow_prompts import WORKFLOW_PROMPTS
+except ModuleNotFoundError:
+    # Compose bind-mounts this file from the checkout, so after a component-only
+    # promotion it can run inside an older image that predates workflow_prompts.
+    from .mcp_server import WORKFLOW_PROMPTS
 
 PASSTHROUGH_HEADERS = (
     "x-itworx-project",
@@ -43,6 +56,52 @@ PASSTHROUGH_HEADERS = (
 )
 INGESTION_CONNECTOR_ENABLED = (
     os.environ.get("INGESTION_CONNECTOR_ENABLED", "false").lower() == "true"
+)
+APP_ENV = os.environ.get("APP_ENV", "production").strip().casefold()
+
+
+def _rombuilder_activation_enabled(*, enabled: bool, runtime_mode: str = APP_ENV) -> bool:
+    if not enabled:
+        return False
+    if runtime_mode.strip().casefold() != "development":
+        raise RuntimeError(
+            "ROMBUILDER_PRODUCTION_ACTIVATION_BLOCKED: production activation requires "
+            "the governed optional-image release contract"
+        )
+    return True
+
+
+def _activation_is_currently_active(activation: VerifiedActivation | None) -> bool:
+    if not isinstance(activation, VerifiedActivation):
+        return False
+    try:
+        activation.require_active()
+    except ActivationReceiptError:
+        return False
+    return True
+
+
+def runtime_connector_gateways(
+    activation: VerifiedActivation | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """Build this pass's connectors from a live verifier result and fixed config."""
+    if APP_ENV == "development":
+        rombuilder_enabled = ROMBUILDER_CONNECTOR_ENABLED
+    else:
+        rombuilder_enabled = _activation_is_currently_active(activation)
+    return (
+        BASE_CONNECTOR_GATEWAYS
+        + ((ROMBUILDER_GATEWAY,) if rombuilder_enabled else ())
+        + (
+            (("itworx-ingestion", "http://connector-ingestion:8080/mcp"),)
+            if INGESTION_CONNECTOR_ENABLED
+            else ()
+        )
+    )
+
+
+ROMBUILDER_CONNECTOR_ENABLED = _rombuilder_activation_enabled(
+    enabled=os.environ.get("ROMBUILDER_CONNECTOR_ENABLED", "false").lower() == "true"
 )
 
 BASE_CONNECTOR_GATEWAYS = (
@@ -56,11 +115,31 @@ BASE_CONNECTOR_GATEWAYS = (
     ("itworx-opencode", "http://openchamber-mcp:8080/mcp"),
     ("itworx-opencode-readonly", "http://openchamber-mcp-readonly:8080/mcp"),
 )
-CONNECTOR_GATEWAYS = BASE_CONNECTOR_GATEWAYS + (
-    (("itworx-ingestion", "http://connector-ingestion:8080/mcp"),)
-    if INGESTION_CONNECTOR_ENABLED
-    else ()
-)
+ROMBUILDER_GATEWAY = ("itworx-rombuilder", "http://connector-rombuilder:8080/mcp")
+
+
+def connector_gateways(
+    *,
+    rombuilder_enabled: bool = ROMBUILDER_CONNECTOR_ENABLED,
+    ingestion_enabled: bool = INGESTION_CONNECTOR_ENABLED,
+    runtime_mode: str = APP_ENV,
+) -> tuple[tuple[str, str], ...]:
+    rombuilder_enabled = _rombuilder_activation_enabled(
+        enabled=rombuilder_enabled,
+        runtime_mode=runtime_mode,
+    )
+    return (
+        BASE_CONNECTOR_GATEWAYS
+        + ((ROMBUILDER_GATEWAY,) if rombuilder_enabled else ())
+        + (
+            (("itworx-ingestion", "http://connector-ingestion:8080/mcp"),)
+            if ingestion_enabled
+            else ()
+        )
+    )
+
+
+CONNECTOR_GATEWAYS = connector_gateways()
 
 
 class MachineBinding(BaseModel):
@@ -83,26 +162,88 @@ def configured_bindings() -> tuple[MachineBinding, ...]:
     return values
 
 
-def _project_documents(catalog_root: Path) -> tuple[dict[str, Any], ...]:
+def _project_documents(
+    catalog_root: Path,
+    *,
+    rombuilder_enabled: bool = ROMBUILDER_CONNECTOR_ENABLED,
+    ingestion_enabled: bool = INGESTION_CONNECTOR_ENABLED,
+    runtime_mode: str = APP_ENV,
+    verified_activation: VerifiedActivation | None = None,
+    include_inactive_rombuilder: bool = False,
+) -> tuple[dict[str, Any], ...]:
+    if verified_activation is not None:
+        if not _activation_is_currently_active(verified_activation):
+            raise RuntimeError("ROMBUILDER_ACTIVATION_REQUIRED")
+        rombuilder_enabled = True
+    else:
+        rombuilder_enabled = _rombuilder_activation_enabled(
+            enabled=rombuilder_enabled,
+            runtime_mode=runtime_mode,
+        )
     documents: list[dict[str, Any]] = []
     for path in sorted((catalog_root / "projects").glob("*.yaml")):
-        value = yaml.safe_load(path.read_text(encoding="utf-8"))
+        value = load_document(path)
         if not isinstance(value, dict):
             raise ValueError("project catalog document is invalid")
-        if (
-            not INGESTION_CONNECTOR_ENABLED
-            and value.get("metadata", {}).get("slug") == "knowledge-hub"
-        ):
+        slug = value.get("metadata", {}).get("slug")
+        if not ingestion_enabled and slug == "knowledge-hub":
+            continue
+        if not rombuilder_enabled and slug == "rombuilder" and not include_inactive_rombuilder:
             continue
         documents.append(value)
     return tuple(documents)
 
 
+def _inventory(client: ContextForgeClient, method: str) -> tuple[Any, ...] | None:
+    """Read a ContextForge inventory once, or return None when the client cannot.
+
+    Compose bind-mounts this file from the checkout, so after a component-only
+    promotion it can run inside an older image whose client predates the inventory
+    methods. Returning None keeps that combination on one read per record.
+    """
+
+    reader = getattr(client, method, None)
+    if not callable(reader):
+        return None
+    result = reader()
+    return result if isinstance(result, tuple) else None
+
+
+_TOOL_SPECS: tuple[Path, bytes, tuple[Any, ...]] | None = None
+
+
+def _tool_specs(catalog_root: Path) -> tuple[Any, ...]:
+    """Return every tool manifest's ``spec``, reparsed only when a manifest changes.
+
+    Reconciliation reads the same manifests three times every cycle. The result is
+    keyed on the exact bytes of every file, so an edited, added or removed manifest
+    is picked up on the next call. Callers must treat the specs as read-only.
+    """
+
+    global _TOOL_SPECS
+    paths = sorted((catalog_root / "tools").glob("*.yaml"))
+    digest = hashlib.sha256()
+    for path in paths:
+        content = path.read_bytes()
+        digest.update(path.name.encode("utf-8"))
+        digest.update(len(content).to_bytes(8, "big"))
+        digest.update(content)
+    fingerprint = digest.digest()
+    cached = _TOOL_SPECS
+    if cached is not None and cached[0] == catalog_root and cached[1] == fingerprint:
+        return cached[2]
+    specs: list[Any] = []
+    for path in paths:
+        value = load_document(path)
+        specs.append(value.get("spec", {}) if isinstance(value, dict) else {})
+    result = tuple(specs)
+    _TOOL_SPECS = (catalog_root, fingerprint, result)
+    return result
+
+
 def _expected_tools_by_gateway(catalog_root: Path) -> dict[str, set[str]]:
     expected: dict[str, set[str]] = {}
-    for path in sorted((catalog_root / "tools").glob("*.yaml")):
-        value = yaml.safe_load(path.read_text(encoding="utf-8"))
-        spec = value.get("spec", {}) if isinstance(value, dict) else {}
+    for spec in _tool_specs(catalog_root):
         connector_type = spec.get("connectorType")
         canonical_name = spec.get("canonicalName")
         connector_tool_name = spec.get("connectorToolName", canonical_name)
@@ -123,9 +264,7 @@ def _catalog_revisions_by_gateway(catalog_root: Path) -> dict[str, str]:
     """
 
     specifications: dict[str, list[dict[str, Any]]] = {}
-    for path in sorted((catalog_root / "tools").glob("*.yaml")):
-        value = yaml.safe_load(path.read_text(encoding="utf-8"))
-        spec = value.get("spec", {}) if isinstance(value, dict) else {}
+    for spec in _tool_specs(catalog_root):
         connector_type = spec.get("connectorType")
         if isinstance(connector_type, str) and isinstance(spec, dict):
             specifications.setdefault(f"itworx-{connector_type}", []).append(spec)
@@ -141,9 +280,7 @@ def _expected_required_arguments_by_gateway(
     catalog_root: Path,
 ) -> dict[str, dict[str, frozenset[str]]]:
     expected: dict[str, dict[str, frozenset[str]]] = {}
-    for path in sorted((catalog_root / "tools").glob("*.yaml")):
-        value = yaml.safe_load(path.read_text(encoding="utf-8"))
-        spec = value.get("spec", {}) if isinstance(value, dict) else {}
+    for spec in _tool_specs(catalog_root):
         connector_type = spec.get("connectorType")
         canonical_name = spec.get("connectorToolName", spec.get("canonicalName"))
         input_schema = spec.get("inputSchema")
@@ -270,16 +407,34 @@ def _inherit_derived_profile_bindings(
                 target_binding.enabled = True
 
 
-def sync_runtime_state(session: Session, catalog_root: Path, issuer: str) -> UUID:
+def sync_runtime_state(
+    session: Session,
+    catalog_root: Path,
+    issuer: str,
+    *,
+    rombuilder_activation: VerifiedActivation | None = None,
+) -> UUID:
     report = CatalogLoader(catalog_root).load()
     if not report.valid or report.desired_hash is None:
         raise ValueError("catalog validation failed")
     seed = seed_database(session)
     servers: dict[tuple[str, str], VirtualServerRow] = {}
-    for document in _project_documents(catalog_root):
+    rombuilder_enabled = (
+        ROMBUILDER_CONNECTOR_ENABLED
+        if APP_ENV == "development"
+        else _activation_is_currently_active(rombuilder_activation)
+    )
+    for document in _project_documents(
+        catalog_root,
+        rombuilder_enabled=rombuilder_enabled,
+        verified_activation=(rombuilder_activation if APP_ENV != "development" else None),
+        # Persist disabled identity for pending-only onboarding, never public routing.
+        include_inactive_rombuilder=APP_ENV == "production",
+    ):
         metadata = document.get("metadata", {})
         spec = document.get("spec", {})
         slug = str(metadata.get("slug", ""))
+        inactive_rombuilder = slug == "rombuilder" and not rombuilder_enabled
         project_id = deterministic_id("project", slug)
         project = session.get(ProjectRow, project_id)
         if project is None:
@@ -296,6 +451,8 @@ def sync_runtime_state(session: Session, catalog_root: Path, issuer: str) -> UUI
         session.flush()
         environment_specs = spec.get("environments", {})
         for environment, environment_spec in environment_specs.items():
+            if inactive_rombuilder and environment != "prod":
+                continue
             environment_id = deterministic_id("environment", f"{slug}/{environment}")
             row = session.get(EnvironmentRow, environment_id)
             if row is None:
@@ -311,6 +468,10 @@ def sync_runtime_state(session: Session, catalog_root: Path, issuer: str) -> UUI
         session.flush()
         for definition in spec.get("virtualServers", []):
             environment = str(definition["environment"])
+            if inactive_rombuilder and (
+                environment != "prod" or definition["slug"] != "rombuilder-prod"
+            ):
+                continue
             environment_id = deterministic_id("environment", f"{slug}/{environment}")
             server_id = deterministic_id("virtual-server", f"{slug}/{environment}")
             server = session.get(VirtualServerRow, server_id)
@@ -324,17 +485,29 @@ def sync_runtime_state(session: Session, catalog_root: Path, issuer: str) -> UUI
                     desired_hash=report.desired_hash,
                 )
                 session.add(server)
-            server.enabled = True
+            server.enabled = not inactive_rombuilder
             server.desired_hash = report.desired_hash
             server.record_metadata = dict(definition)
-            servers[(slug, environment)] = server
-    if not INGESTION_CONNECTOR_ENABLED:
-        intake_server = session.get(
-            VirtualServerRow,
-            deterministic_id("virtual-server", "knowledge-hub/prod"),
-        )
-        if intake_server is not None:
-            intake_server.enabled = False
+            if server.enabled:
+                servers[(slug, environment)] = server
+    for project_slug, enabled in (
+        ("knowledge-hub", INGESTION_CONNECTOR_ENABLED),
+        ("rombuilder", rombuilder_enabled),
+    ):
+        if not enabled:
+            optional_server = session.get(
+                VirtualServerRow,
+                deterministic_id("virtual-server", f"{project_slug}/prod"),
+            )
+            if optional_server is not None:
+                optional_server.enabled = False
+                if project_slug == "rombuilder":
+                    optional_server.health_state = "unavailable"
+                    session.execute(
+                        update(ClientBindingRow)
+                        .where(ClientBindingRow.virtual_server_id == optional_server.id)
+                        .values(enabled=False)
+                    )
     session.flush()
 
     session.execute(
@@ -350,6 +523,12 @@ def sync_runtime_state(session: Session, catalog_root: Path, issuer: str) -> UUI
                 binding.project == "knowledge-hub"
                 and binding.environment == "prod"
                 and not INGESTION_CONNECTOR_ENABLED
+            ):
+                continue
+            if (
+                binding.project == "rombuilder"
+                and binding.environment == "prod"
+                and not rombuilder_enabled
             ):
                 continue
             raise ValueError("MCP client binding targets an unknown virtual server")
@@ -424,6 +603,12 @@ def sync_runtime_state(session: Session, catalog_root: Path, issuer: str) -> UUI
                 select(ClientBindingRow).where(ClientBindingRow.client_id == client.id)
             ).all():
                 exempt_binding.enabled = True
+    if not rombuilder_enabled:
+        session.execute(
+            update(ClientBindingRow)
+            .where(ClientBindingRow.virtual_server_id == ROMBUILDER_PRODUCTION_SERVER_ID)
+            .values(enabled=False)
+        )
     session.flush()
     _inherit_derived_profile_bindings(
         session,
@@ -437,9 +622,96 @@ def sync_runtime_state(session: Session, catalog_root: Path, issuer: str) -> UUI
 def reconcile_runtime_state(
     client: ContextForgeClient, sessions: Any, catalog_root: Path, issuer: str
 ) -> UUID:
+    with reconciliation_lock(sessions):
+        return _reconcile_runtime_state_unlocked(client, sessions, catalog_root, issuer)
+
+
+class _RomBuilderActivationDenied(RuntimeError):
+    pass
+
+
+class _RomBuilderWithdrawalUnverified(RuntimeError):
+    pass
+
+
+def _require_same_rombuilder_activation(
+    sessions: Any, expected: VerifiedActivation
+) -> VerifiedActivation:
+    try:
+        current = build_rombuilder_activation_guard(sessions).require_active()
+    except Exception:
+        raise _RomBuilderActivationDenied from None
+    if current != expected:
+        raise _RomBuilderActivationDenied
+    return current
+
+
+def _set_rombuilder_local_unavailable(sessions: Any) -> None:
+    with sessions() as session, session.begin():
+        server = session.get(VirtualServerRow, ROMBUILDER_PRODUCTION_SERVER_ID)
+        if server is not None:
+            server.enabled = False
+            server.health_state = "unavailable"
+        session.execute(
+            update(ClientBindingRow)
+            .where(ClientBindingRow.virtual_server_id == ROMBUILDER_PRODUCTION_SERVER_ID)
+            .values(enabled=False)
+        )
+
+
+def _withdraw_rombuilder_and_disable_locally(client: ContextForgeClient, sessions: Any) -> bool:
+    try:
+        client.withdraw_rombuilder_production_server()
+    except Exception:
+        _set_rombuilder_local_unavailable(sessions)
+        return False
+    _set_rombuilder_local_unavailable(sessions)
+    return True
+
+
+def _reconcile_runtime_state_unlocked(
+    client: ContextForgeClient, sessions: Any, catalog_root: Path, issuer: str
+) -> UUID:
+    production_activation: VerifiedActivation | None = None
+    production_activation_denied = APP_ENV != "development"
+    if APP_ENV != "development":
+        try:
+            production_activation = build_rombuilder_activation_guard(sessions).require_active()
+            production_activation_denied = False
+        except Exception:
+            production_activation = None
+            production_activation_denied = True
+    rombuilder_active = (
+        ROMBUILDER_CONNECTOR_ENABLED
+        if APP_ENV == "development"
+        else production_activation is not None
+    )
     with sessions() as session:
         with session.begin():
-            workspace_id = sync_runtime_state(session, catalog_root, issuer)
+            workspace_id = sync_runtime_state(
+                session,
+                catalog_root,
+                issuer,
+                rombuilder_activation=production_activation,
+            )
+    withdrawal_failed = False
+    if production_activation_denied:
+        withdrawal_failed = not _withdraw_rombuilder_and_disable_locally(client, sessions)
+
+    def before_rombuilder_write() -> None:
+        if APP_ENV == "development":
+            return
+        if not rombuilder_active or production_activation is None:
+            raise _RomBuilderActivationDenied
+        _require_same_rombuilder_activation(sessions, production_activation)
+
+    def deactivate_rombuilder() -> None:
+        nonlocal rombuilder_active, withdrawal_failed
+        rombuilder_active = False
+        if APP_ENV != "development":
+            if not _withdraw_rombuilder_and_disable_locally(client, sessions):
+                withdrawal_failed = True
+
     try:
         tools: list[GatewayTool] = []
         prompts: list[GatewayPrompt] = []
@@ -448,12 +720,19 @@ def reconcile_runtime_state(
         catalog_revisions = _catalog_revisions_by_gateway(catalog_root)
         existing_gateways = {item.slug: item for item in client.list_gateways(limit=100)}
         staged_gateways: list[tuple[str, GatewayHandle, bool]] = []
+        # One gateway read serves every managed connector in this cycle instead of
+        # one identical read per connector. ROMbuilder keeps its own fresh read.
+        gateway_inventory = _inventory(client, "gateway_inventory")
+        gateway_test_supported = True
 
         # Phase 1 is deliberately mutation-light: create/reactivate the managed
         # records and prove every connector is reachable before refreshing any
         # cached tool inventory.  A rolling deployment can therefore not refresh
         # half the gateways and leave virtual servers linked to obsolete tool IDs.
-        for name, url in CONNECTOR_GATEWAYS:
+        for name, url in runtime_connector_gateways(production_activation):
+            is_rombuilder = name == ROMBUILDER_GATEWAY[0]
+            if is_rombuilder and not rombuilder_active:
+                continue
             revision = catalog_revisions.get(name)
             if revision is None:
                 raise ValueError(f"ContextForge gateway {name} has no catalog revision")
@@ -473,8 +752,24 @@ def reconcile_runtime_state(
                 or existing.url != str(desired.url)
                 or existing.transport != desired.transport
             )
-            handle = client.ensure_gateway(desired)
+            try:
+                if is_rombuilder or gateway_inventory is None:
+                    handle = client.ensure_gateway(
+                        desired,
+                        before_write=before_rombuilder_write if is_rombuilder else None,
+                    )
+                else:
+                    handle = client.ensure_gateway(desired, inventory=gateway_inventory)
+            except _RomBuilderActivationDenied:
+                deactivate_rombuilder()
+                continue
+            if not gateway_test_supported:
+                # The runtime has no gateway test endpoint (see below); asking again
+                # for every remaining connector only produces the same 404.
+                staged_gateways.append((name, handle, descriptor_changed))
+                continue
             probe = client.test_gateway(handle)
+            gateway_test_supported = probe.status != "unsupported"
             # ContextForge v1.0.6 does not expose the optional gateway test
             # endpoint.  ``unsupported`` is therefore not an outage: phase 2
             # immediately performs a real tool/prompt inventory request, which
@@ -489,7 +784,17 @@ def reconcile_runtime_state(
         # Phase 2 validates exact catalog/handler parity before any virtual
         # server is published healthy.  This is the runtime startup gate.
         for name, handle, descriptor_changed in staged_gateways:
-            gateway_tools = client.ensure_canonical_tool_names(client.list_gateway_tools(handle))
+            is_rombuilder = name == ROMBUILDER_GATEWAY[0]
+            if is_rombuilder and not rombuilder_active:
+                continue
+            try:
+                gateway_tools = client.ensure_canonical_tool_names(
+                    client.list_gateway_tools(handle),
+                    before_write=before_rombuilder_write if is_rombuilder else None,
+                )
+            except _RomBuilderActivationDenied:
+                deactivate_rombuilder()
+                continue
             gateway_prompts = client.list_gateway_prompts(handle)
             profile = name.removeprefix("itworx-")
             required_tools = expected_tools.get(name, set())
@@ -509,10 +814,18 @@ def reconcile_runtime_state(
                 or discovered_tools != allowed_tools
                 or not required_prompts.issubset(discovered_prompts)
             ):
-                client.refresh_gateway(handle)
-                gateway_tools = client.ensure_canonical_tool_names(
-                    client.list_gateway_tools(handle)
-                )
+                try:
+                    client.refresh_gateway(
+                        handle,
+                        before_write=before_rombuilder_write if is_rombuilder else None,
+                    )
+                    gateway_tools = client.ensure_canonical_tool_names(
+                        client.list_gateway_tools(handle),
+                        before_write=before_rombuilder_write if is_rombuilder else None,
+                    )
+                except _RomBuilderActivationDenied:
+                    deactivate_rombuilder()
+                    continue
                 gateway_prompts = client.list_gateway_prompts(handle)
                 discovered_tools = {item.name for item in gateway_tools}
                 discovered_prompts = {item.name for item in gateway_prompts}
@@ -538,6 +851,10 @@ def reconcile_runtime_state(
             prompts.extend(gateway_prompts)
         if not tools:
             raise ValueError("ContextForge connector discovery returned no tools")
+        rombuilder_withdrawal_pending = False
+        # One server read serves every virtual server published below. The ROMbuilder
+        # production server does not use it: its publication reads fresh every time.
+        server_inventory = _inventory(client, "server_inventory")
         with sessions() as session:
             with session.begin():
                 servers = session.scalars(
@@ -547,6 +864,8 @@ def reconcile_runtime_state(
                     )
                 ).all()
                 for server in servers:
+                    if server.id == ROMBUILDER_PRODUCTION_SERVER_ID and not rombuilder_active:
+                        continue
                     metadata = (
                         server.record_metadata if isinstance(server.record_metadata, dict) else {}
                     )
@@ -576,17 +895,49 @@ def reconcile_runtime_state(
                     )
                     if prompt_patterns and not selected_prompts:
                         raise ValueError("virtual server resolved to an empty prompt allowlist")
-                    external = client.ensure_virtual_server(
-                        VirtualServerDesiredState(
-                            external_id=server.id,
-                            name=server.slug,
-                            description="ITWorx managed project and environment scoped MCP server",
-                            associated_tool_ids=selected,
-                            associated_prompt_ids=selected_prompts,
-                        )
+                    desired_server = VirtualServerDesiredState(
+                        external_id=server.id,
+                        name=server.slug,
+                        description="ITWorx managed project and environment scoped MCP server",
+                        associated_tool_ids=selected,
+                        associated_prompt_ids=selected_prompts,
                     )
+                    if server.id == ROMBUILDER_PRODUCTION_SERVER_ID and APP_ENV != "development":
+                        try:
+                            if production_activation is None:
+                                raise _RomBuilderActivationDenied
+                            external = client.publish_rombuilder_production_server(
+                                desired_server,
+                                before_write=before_rombuilder_write,
+                            )
+                            _require_same_rombuilder_activation(sessions, production_activation)
+                        except _RomBuilderActivationDenied:
+                            server.enabled = False
+                            server.health_state = "unavailable"
+                            session.execute(
+                                update(ClientBindingRow)
+                                .where(ClientBindingRow.virtual_server_id == server.id)
+                                .values(enabled=False)
+                            )
+                            rombuilder_active = False
+                            rombuilder_withdrawal_pending = True
+                            continue
+                    elif server_inventory is None:
+                        external = client.ensure_virtual_server(desired_server)
+                    else:
+                        external = client.ensure_virtual_server(
+                            desired_server, inventory=server_inventory
+                        )
                     server.gateway_external_id = external.external_id
                     server.health_state = "healthy" if external.enabled else "disabled"
+        if rombuilder_withdrawal_pending:
+            if not _withdraw_rombuilder_and_disable_locally(client, sessions):
+                withdrawal_failed = True
+        if withdrawal_failed:
+            raise _RomBuilderWithdrawalUnverified
+    except _RomBuilderWithdrawalUnverified:
+        _set_rombuilder_local_unavailable(sessions)
+        raise
     except Exception:
         # Preserve routes that were already published successfully. A transient
         # connector or ContextForge failure must not turn a stable public MCP

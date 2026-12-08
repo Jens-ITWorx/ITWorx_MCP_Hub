@@ -1,0 +1,60 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Authoring Search",
+    "slug": "rombuilder-authoring-search"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.authoring.search",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Search bounded ROMbuilder authoring context by explicit domain: maps, objects, warps, trainers, Pokemon, items, encounters or progression.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "domain": {
+          "type": "string",
+          "enum": [
+            "maps",
+            "objects",
+            "warps",
+            "trainers",
+            "pokemon",
+            "items",
+            "encounters",
+            "progression"
+          ]
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "required": [
+        "domain"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

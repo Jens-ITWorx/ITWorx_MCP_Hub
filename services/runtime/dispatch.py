@@ -10,6 +10,7 @@ _SERVICE_MODULES = {
     "connector-gitea": "services.runtime.connector_gitea",
     "connector-unraid": "services.runtime.connector_unraid",
     "connector-mobilityops": "services.runtime.connector_mobilityops",
+    "connector-rombuilder": "services.runtime.connector_rombuilder",
     "connector-projectbrain": "services.runtime.connector_projectbrain",
     "connector-appops": "services.runtime.connector_appops",
     "connector-stitch": "services.runtime.connector_stitch",

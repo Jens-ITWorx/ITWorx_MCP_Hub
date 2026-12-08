@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any
 from uuid import UUID
 
@@ -17,9 +19,17 @@ from services.control_api.persistence.models import (
 class SqlAlchemyAuditLog:
     """Append-only production audit sink backed by the Hub-owned database."""
 
+    # Every MCP call appends at least one event. The registered identifiers of a
+    # (workspace, project, environment) triple change only on reconciliation, so
+    # positive lookups are reused briefly; an unregistered triple is never cached.
+    _SCOPE_CACHE_SECONDS = 60.0
+    _SCOPE_CACHE_LIMIT = 256
+
     def __init__(self, sessions: Any, *, issuer: str) -> None:
         self.sessions = sessions
         self.issuer = issuer
+        self._scopes: dict[tuple[str, str, str], tuple[float, UUID, UUID, UUID]] = {}
+        self._scope_lock = threading.Lock()
 
     @staticmethod
     def _workspace_id(session: Any, workspace: str) -> UUID | None:
@@ -32,35 +42,49 @@ class SqlAlchemyAuditLog:
         value = session.scalar(select(WorkspaceRow.id).where(WorkspaceRow.slug == workspace))
         return value if isinstance(value, UUID) else None
 
+    def _scope(self, session: Any, event: AuditEvent) -> tuple[UUID, UUID, UUID]:
+        key = (event.workspace, event.project, event.environment)
+        now = time.monotonic()
+        with self._scope_lock:
+            cached = self._scopes.get(key)
+        if cached is not None and now - cached[0] < self._SCOPE_CACHE_SECONDS:
+            return cached[1], cached[2], cached[3]
+        workspace_id = self._workspace_id(session, event.workspace)
+        if workspace_id is None:
+            raise RuntimeError("audit workspace is not registered")
+        project_id = session.scalar(
+            select(ProjectRow.id).where(
+                ProjectRow.workspace_id == workspace_id,
+                ProjectRow.slug == event.project,
+            )
+        )
+        if project_id is None:
+            raise RuntimeError("audit project is not registered")
+        environment_id = session.scalar(
+            select(EnvironmentRow.id).where(
+                EnvironmentRow.workspace_id == workspace_id,
+                EnvironmentRow.project_id == project_id,
+                EnvironmentRow.name == event.environment,
+            )
+        )
+        if environment_id is None:
+            raise RuntimeError("audit environment is not registered")
+        with self._scope_lock:
+            if len(self._scopes) >= self._SCOPE_CACHE_LIMIT:
+                self._scopes.clear()
+            self._scopes[key] = (now, workspace_id, project_id, environment_id)
+        return workspace_id, project_id, environment_id
+
     def append(self, event: AuditEvent) -> None:
         with self.sessions() as session, session.begin():
-            workspace_id = self._workspace_id(session, event.workspace)
-            if workspace_id is None:
-                raise RuntimeError("audit workspace is not registered")
-            project = session.scalar(
-                select(ProjectRow).where(
-                    ProjectRow.workspace_id == workspace_id,
-                    ProjectRow.slug == event.project,
-                )
-            )
-            if project is None:
-                raise RuntimeError("audit project is not registered")
-            environment_id = session.scalar(
-                select(EnvironmentRow.id).where(
-                    EnvironmentRow.workspace_id == workspace_id,
-                    EnvironmentRow.project_id == project.id,
-                    EnvironmentRow.name == event.environment,
-                )
-            )
-            if environment_id is None:
-                raise RuntimeError("audit environment is not registered")
+            workspace_id, project_id, environment_id = self._scope(session, event)
             session.add(
                 AuditEventRow(
                     id=event.id,
                     occurred_at=event.occurred_at,
                     trace_id=event.trace_id,
                     workspace_id=workspace_id,
-                    project_id=project.id,
+                    project_id=project_id,
                     environment_id=environment_id,
                     event_type=event.event_type,
                     principal_issuer=self.issuer,

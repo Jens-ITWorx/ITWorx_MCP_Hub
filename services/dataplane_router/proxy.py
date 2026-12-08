@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import re
@@ -11,14 +12,18 @@ from collections.abc import AsyncGenerator, Callable, Mapping
 from typing import Any, Protocol, cast
 from uuid import uuid4
 
+import anyio
+import anyio.to_thread
 import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from packages.hub_policy import Governance, PolicyDenied, RateLimitExceeded
+from packages.hub_runtime.rombuilder_activation_guard import ActivationReceiptGuardV2
 
 from .authz import AliasAuthorizer
 from .errors import (
+    ACCESS_DENIED,
     AUTHENTICATION_REQUIRED,
     INTERNAL_ERROR,
     OVERLOADED,
@@ -107,18 +112,18 @@ def _trace_id(value: str | None) -> str:
     return uuid4().hex
 
 
+_NEVER_FORWARDED_HEADERS = frozenset(
+    HOP_BY_HOP
+    | IDENTITY_HEADERS
+    | MCP_TRANSPORT_STATE_HEADERS
+    | UNTRUSTED_FORWARDING_HEADERS
+    | AUTO_RESPONSE_HEADERS
+)
+
+
 def _safe_headers(headers: Mapping[str, str], *, trace_id: str) -> dict[str, str]:
     filtered = {
-        key: value
-        for key, value in headers.items()
-        if key.lower()
-        not in (
-            HOP_BY_HOP
-            | IDENTITY_HEADERS
-            | MCP_TRANSPORT_STATE_HEADERS
-            | UNTRUSTED_FORWARDING_HEADERS
-            | AUTO_RESPONSE_HEADERS
-        )
+        key: value for key, value in headers.items() if key.lower() not in _NEVER_FORWARDED_HEADERS
     }
     filtered["x-itworx-trace-id"] = trace_id
     return filtered
@@ -128,14 +133,8 @@ def _subject_digest(principal: PrincipalLike) -> str:
     return hashlib.sha256(f"{principal.issuer}|{principal.subject}".encode()).hexdigest()
 
 
-def _mcp_metadata(body: bytes) -> tuple[str | None, str | None]:
-    if not body:
-        return None, None
-    try:
-        value = json.loads(body)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None, None
-    if not isinstance(value, dict):
+def _mcp_metadata(value: dict[str, Any] | None) -> tuple[str | None, str | None]:
+    if value is None:
         return None, None
     method = value.get("method")
     if not isinstance(method, str) or not re.fullmatch(r"[a-z][a-z0-9_/.-]{0,127}", method):
@@ -360,6 +359,7 @@ class DataplaneProxy:
         upstream_authorization: Callable[[], str] | None = None,
         identity_assertion: Callable[[str, str, str, str], str] | None = None,
         mcp_extension: McpExtensionRouter | None = None,
+        rombuilder_activation_guard: ActivationReceiptGuardV2 | None = None,
     ) -> None:
         self.registry = registry
         self.authenticator = authenticator
@@ -382,6 +382,7 @@ class DataplaneProxy:
         self.upstream_authorization = upstream_authorization
         self.identity_assertion = identity_assertion
         self.mcp_extension = mcp_extension
+        self.rombuilder_activation_guard = rombuilder_activation_guard
         # ContextForge sees the router as one source IP, so its generic
         # per-IP limiter cannot fairly protect multi-client MCP traffic.  The
         # public router owns admission control and keeps a bounded queue here.
@@ -393,6 +394,18 @@ class DataplaneProxy:
 
     async def close(self) -> None:
         await self.client.aclose()
+
+    async def _require_rombuilder_activation(self, project: str, environment: str) -> None:
+        """Check the durable managed lease for each ROM response/send, never cache it."""
+        if project != "rombuilder":
+            return
+        try:
+            if environment != "prod" or self.rombuilder_activation_guard is None:
+                raise PermissionError
+            await asyncio.to_thread(self.rombuilder_activation_guard.require_active)
+        except Exception:
+            self.registry.invalidate(project_slug="rombuilder")
+            raise ACCESS_DENIED from None
 
     async def handle(
         self, request: Request, project_slug: str, environment: str
@@ -414,14 +427,19 @@ class DataplaneProxy:
                 or environment not in ENVIRONMENTS
             ):
                 raise RESOURCE_NOT_REGISTERED
-            record = self.registry.resolve(project_slug, cast(EnvironmentName, environment))
+            # Registry, authentication, policy and audit use blocking database and
+            # identity-provider calls; run them in a worker thread so one slow call
+            # does not stall every other request on the event loop.
+            record = await asyncio.to_thread(
+                self.registry.resolve, project_slug, cast(EnvironmentName, environment)
+            )
             if record is None:
                 raise RESOURCE_NOT_REGISTERED
             auth_header = request.headers.get("authorization")
             if not auth_header:
                 raise AUTHENTICATION_REQUIRED
             try:
-                principal = self.authenticator(auth_header)
+                principal = await asyncio.to_thread(self.authenticator, auth_header)
             except Exception as exc:
                 code = getattr(exc, "code", None)
                 if code in {
@@ -450,7 +468,7 @@ class DataplaneProxy:
                     raise VALIDATION_FAILED
                 request_document = candidate
                 request_id = candidate.get("id")
-            mcp_method, mcp_name = _mcp_metadata(body)
+            mcp_method, mcp_name = _mcp_metadata(request_document)
             if self.governance is not None:
                 connector = "dataplane-router"
                 risk_class = "R1"
@@ -490,8 +508,11 @@ class DataplaneProxy:
                     ),
                     trace_id=trace_id,
                 )
-                governance_trace, governance_started = self.governance.begin(governance_context)
+                governance_trace, governance_started = await asyncio.to_thread(
+                    self.governance.begin, governance_context
+                )
             self.authorizer.authorize(principal, record)
+            await self._require_rombuilder_activation(record.project_slug, record.environment)
             if self.mcp_extension is not None and mcp_method and request_document is not None:
                 params = request_document.get("params", {})
                 if not isinstance(params, dict):
@@ -576,6 +597,8 @@ class DataplaneProxy:
                 headers=forwarded_headers,
                 body=body,
                 retry_safe=retry_safe,
+                project_slug=record.project_slug,
+                environment=record.environment,
             )
             if self.mcp_extension is not None and mcp_method == "initialize":
                 transformed = self.mcp_extension.augment_initialize(
@@ -646,7 +669,7 @@ class DataplaneProxy:
             )
             return streaming_response
         except RouterError as exc:
-            self._finish_governance_error(
+            await self._finish_governance_error(
                 governance_context, governance_trace, governance_started, exc.code
             )
             return self._error(
@@ -682,7 +705,7 @@ class DataplaneProxy:
                 headers={"x-trace-id": trace_id},
             )
         except httpx.TimeoutException:
-            self._finish_governance_error(
+            await self._finish_governance_error(
                 governance_context, governance_trace, governance_started, TIMEOUT.code
             )
             return self._error(
@@ -692,7 +715,7 @@ class DataplaneProxy:
                 safe_to_retry=retry_safe,
             )
         except httpx.HTTPError:
-            self._finish_governance_error(
+            await self._finish_governance_error(
                 governance_context, governance_trace, governance_started, TARGET_UNAVAILABLE.code
             )
             return self._error(
@@ -702,7 +725,7 @@ class DataplaneProxy:
                 safe_to_retry=retry_safe,
             )
         except Exception:
-            self._finish_governance_error(
+            await self._finish_governance_error(
                 governance_context, governance_trace, governance_started, INTERNAL_ERROR.code
             )
             return self._error(
@@ -715,11 +738,12 @@ class DataplaneProxy:
             if capacity_acquired:
                 self._upstream_slots.release()
 
-    def _finish_governance_error(
+    async def _finish_governance_error(
         self, context: Any, trace: Any, started: Any, error_code: str
     ) -> None:
         if self.governance is not None and context is not None and trace is not None:
-            self.governance.finish(
+            await asyncio.to_thread(
+                self.governance.finish,
                 context,
                 trace,
                 started,
@@ -761,6 +785,8 @@ class DataplaneProxy:
         headers: Mapping[str, str],
         body: bytes,
         retry_safe: bool,
+        project_slug: str,
+        environment: str,
     ) -> tuple[httpx.Response, int]:
         """Buffer a bounded response before exposing it to the MCP client.
 
@@ -781,6 +807,9 @@ class DataplaneProxy:
         attempts = 2 if retry_safe else 1
         last_error: httpx.HTTPError | None = None
         for attempt in range(attempts):
+            # This is inside the retry loop and after queue acquisition. A lease
+            # accepted before waiting/first attempt cannot authorize another send.
+            await self._require_rombuilder_activation(project_slug, environment)
             upstream_request = self.client.build_request(
                 method,
                 url,
@@ -885,59 +914,68 @@ class DataplaneProxy:
             stream_error = getattr(exc, "code", type(exc).__name__)
             raise
         finally:
-            try:
-                await response.aclose()
-            finally:
-                # Never leak a capacity slot, even when an upstream transport
-                # raises while it is being closed after cancellation.
-                if release_upstream_capacity:
-                    self._upstream_slots.release()
-            if (
-                governance is not None
-                and governance_context is not None
-                and governance_trace is not None
-                and governance_started is not None
-            ):
-                governance.finish(
-                    governance_context,
-                    governance_trace,
-                    governance_started,
-                    outcome=(
-                        "error"
-                        if stream_error is not None or response.status_code >= 400
-                        else "success"
-                    ),
-                    error_code=stream_error
-                    or (
-                        f"UPSTREAM_{response.status_code}" if response.status_code >= 400 else None
-                    ),
-                )
-            duration_ms = min(120_000, int((time.monotonic() - started) * 1000))
-            if principal.client_id is not None:
-                jsonrpc_response, response_id_matches, response_shape = _jsonrpc_response_contract(
-                    response.content, request_id
-                )
-                self.recorder.record(
-                    InvocationMetadata(
-                        trace_id=trace_id,
-                        project_slug=record.project_slug,
-                        environment=record.environment,
-                        client_id=principal.client_id,
-                        subject_digest=_subject_digest(principal),
-                        method=method,
-                        mcp_method=mcp_method,
-                        mcp_name=mcp_name,
-                        protocol_revision=protocol_revision,
-                        request_bytes=request_bytes,
-                        response_status=response.status_code,
-                        response_bytes=min(response_bytes, self.settings.max_response_bytes),
-                        response_content_type=response.headers.get("content-type"),
-                        jsonrpc_response=jsonrpc_response,
-                        response_id_matches=response_id_matches,
-                        response_shape=response_shape,
-                        duration_ms=duration_ms,
+            # Shielded: a client that disconnects mid-stream cancels this generator.
+            # Closing upstream, releasing capacity, the audit record and the
+            # invocation metadata must all still complete.
+            with anyio.CancelScope(shield=True):
+                try:
+                    await response.aclose()
+                finally:
+                    # Never leak a capacity slot, even when an upstream transport
+                    # raises while it is being closed after cancellation.
+                    if release_upstream_capacity:
+                        self._upstream_slots.release()
+                if (
+                    governance is not None
+                    and governance_context is not None
+                    and governance_trace is not None
+                    and governance_started is not None
+                ):
+                    await anyio.to_thread.run_sync(
+                        functools.partial(
+                            governance.finish,
+                            governance_context,
+                            governance_trace,
+                            governance_started,
+                            outcome=(
+                                "error"
+                                if stream_error is not None or response.status_code >= 400
+                                else "success"
+                            ),
+                            error_code=stream_error
+                            or (
+                                f"UPSTREAM_{response.status_code}"
+                                if response.status_code >= 400
+                                else None
+                            ),
+                        )
                     )
-                )
+                duration_ms = min(120_000, int((time.monotonic() - started) * 1000))
+                if principal.client_id is not None:
+                    jsonrpc_response, response_id_matches, response_shape = (
+                        _jsonrpc_response_contract(response.content, request_id)
+                    )
+                    self.recorder.record(
+                        InvocationMetadata(
+                            trace_id=trace_id,
+                            project_slug=record.project_slug,
+                            environment=record.environment,
+                            client_id=principal.client_id,
+                            subject_digest=_subject_digest(principal),
+                            method=method,
+                            mcp_method=mcp_method,
+                            mcp_name=mcp_name,
+                            protocol_revision=protocol_revision,
+                            request_bytes=request_bytes,
+                            response_status=response.status_code,
+                            response_bytes=min(response_bytes, self.settings.max_response_bytes),
+                            response_content_type=response.headers.get("content-type"),
+                            jsonrpc_response=jsonrpc_response,
+                            response_id_matches=response_id_matches,
+                            response_shape=response_shape,
+                            duration_ms=duration_ms,
+                        )
+                    )
 
     @staticmethod
     def _error(

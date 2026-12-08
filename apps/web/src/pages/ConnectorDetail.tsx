@@ -100,7 +100,7 @@ export function ConnectorDetail({ path, navigate, api }: { path: string; navigat
       : toolCards;
 
   return <div className="resource-stack">
-    <Breadcrumbs path={path} navigate={navigate}/>
+    <Breadcrumbs path={path} navigate={navigate} current={detail.name}/>
     <section className="panel resource-page">
       <p className="eyebrow">Connector workspace</p>
       <h2>{detail.name}</h2>

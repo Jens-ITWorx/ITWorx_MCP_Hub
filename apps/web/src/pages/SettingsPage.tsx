@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { readPreference, writePreference } from "../preferences";
-import { MetricCard } from "../components/MetricCard";
 import { Breadcrumbs } from "../components/Breadcrumbs";
+import { SessionIdentityPanel } from "../components/SessionIdentityPanel";
+import type { ManagementRole } from "../contracts";
 
 function currentTheme(): "light" | "dark" {
   const rendered = document.documentElement.dataset.theme;
@@ -9,8 +10,8 @@ function currentTheme(): "light" | "dark" {
   return readPreference("hub-theme", ["light", "dark"], fallback) as "light" | "dark";
 }
 
-export function SettingsPage({ path, navigate }: { path: string; navigate: (next: string) => void }) {
+export function SettingsPage({ path, navigate, subject = null, roles = [] }: { path: string; navigate: (next: string) => void; subject?: string | null; roles?: ManagementRole[] }) {
   const [theme, setThemeState] = useState<"light" | "dark">(currentTheme);
   const applyTheme = (next: "light" | "dark") => { document.documentElement.setAttribute("data-theme", next); writePreference("hub-theme", next); setThemeState(next); };
-  return <section className="panel resource-page"><Breadcrumbs path={path} navigate={navigate}/><p className="eyebrow">Control-plane preferences</p><h2>Platform</h2><p className="muted">Platform settings are server-managed and scoped by management authorization. Sensitive values are write-only.</p><div className="detail-grid"><MetricCard label="Session" value="Same-origin" detail="Authentik session checked by the BFF" status="healthy"/><MetricCard label="Audit" value="Immutable" detail="Corrections append linked events"/><MetricCard label="Credentials" value="Write-only" detail="Secrets are never read back"/></div><div className="theme-toggle"><span>Appearance</span><button className={theme === "dark" ? "button button-small active" : "button button-small button-secondary"} aria-pressed={theme === "dark"} onClick={() => applyTheme("dark")}>Dark</button><button className={theme === "light" ? "button button-small active" : "button button-small button-secondary"} aria-pressed={theme === "light"} onClick={() => applyTheme("light")}>Light</button></div><div className="notice notice-info" role="status">No writable platform settings are available in this browser until the control API publishes an authorized configuration schema.</div></section>;
+  return <section className="panel resource-page"><Breadcrumbs path={path} navigate={navigate}/><p className="eyebrow">Signed-in account</p><h2>Account</h2><SessionIdentityPanel subject={subject} roles={roles}/><h3>About this console</h3><dl className="recovery-record account-facts"><dt>Language</dt><dd>Labels are shown in English.</dd><dt>Times</dt><dd>Times are shown in the Europe/Brussels timezone, with their observation date.</dd><dt>Credentials</dt><dd>Secret values are held server-side and are never shown in this browser.</dd></dl><div className="theme-toggle" role="group" aria-label="Appearance"><span>Appearance</span><button type="button" className={theme === "dark" ? "button button-small active" : "button button-small button-secondary"} aria-pressed={theme === "dark"} onClick={() => applyTheme("dark")}>Dark</button><button type="button" className={theme === "light" ? "button button-small active" : "button button-small button-secondary"} aria-pressed={theme === "light"} onClick={() => applyTheme("light")}>Light</button></div><p className="muted">Appearance is saved in this browser. Server configuration is managed through authorized platform operations.</p><a href="/operations" onClick={(event) => { event.preventDefault(); navigate("/operations"); }}>Open current operational evidence</a></section>;
 }

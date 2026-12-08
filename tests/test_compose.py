@@ -97,11 +97,20 @@ class ComposeContractTests(unittest.TestCase):
         for name in ("postgres", "redis"):
             with self.subTest(service=name):
                 image = self.document["services"][name]["image"]
-                self.assertRegex(
-                    image,
-                    r"^gitea\.itworx\.tech/jens/itworx-mcp-hub/"
-                    rf"{name}:[^@]+@sha256:[0-9a-f]{{64}}$",
-                )
+                if name == "postgres":
+                    self.assertRegex(
+                        image,
+                        r"^gitea\.itworx\.tech/jens/itworx-mcp-hub/"
+                        rf"{name}:[^@]+@sha256:[0-9a-f]{{64}}$",
+                    )
+                else:
+                    vendor = json.loads(
+                        (
+                            ROOT / "evidence/WP-400/REDIS_VENDOR_QUALIFICATION_20261106.json"
+                        ).read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(image, vendor["imageRef"])
+                    self.assertTrue(vendor["nativeQualificationProven"])
                 self.assertEqual(integration["services"][name]["image"], image)
 
     def test_database_candidate_pins_bind_to_published_scan_identities(self) -> None:
@@ -134,6 +143,14 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(security_publication["schema"], "itworx.security-base-preparation/v1")
         self.assertFalse(security_publication["candidateEmitted"])
         self.assertEqual(security_publication["reportCount"], 5)
+        qualified = json.loads(
+            (ROOT / "evidence/WP-400/CONTROLLER_SECURITY_BASE_PUBLICATION_20261106.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(qualified["status"], "security_ready")
+        self.assertEqual(qualified["scans"]["postgres"]["high"], 0)
+        self.assertEqual(qualified["scans"]["postgres"]["critical"], 0)
         for name in ("postgres", "redis"):
             with self.subTest(service=name):
                 image_evidence = evidence["images"][name]
@@ -156,7 +173,31 @@ class ComposeContractTests(unittest.TestCase):
                     self.assertTrue(prepared["runtimeVerified"])
                     self.assertTrue(prepared["vulnerabilityAndSecretVerified"])
                     self.assertRegex(prepared["imageId"], r"^sha256:[0-9a-f]{64}$")
-                    image_ref = prepared["imageRef"]
+                    # Historical scans stay immutable; current pins use the new
+                    # separately qualified controller publication.
+                    image_ref = qualified["images"][name]["imageRef"]
+                    self.assertNotEqual(image_ref, prepared["imageRef"])
+                else:
+                    # Preserve the historical Debian receipt and qualify the
+                    # current official Alpine image independently.
+                    vendor = json.loads(
+                        (
+                            ROOT / "evidence/WP-400/REDIS_VENDOR_QUALIFICATION_20261016.json"
+                        ).read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(vendor["previousImageRef"], image_ref)
+                    self.assertTrue(vendor["nativeQualificationProven"])
+                    self.assertFalse(vendor["deployed"])
+                    # Each later vendor pin chains from the one before it.
+                    successor = json.loads(
+                        (
+                            ROOT / "evidence/WP-400/REDIS_VENDOR_QUALIFICATION_20261106.json"
+                        ).read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(successor["previousImageRef"], vendor["imageRef"])
+                    self.assertTrue(successor["nativeQualificationProven"])
+                    self.assertFalse(successor["deployed"])
+                    image_ref = successor["imageRef"]
                 self.assertEqual(image_ref, self.document["services"][name]["image"])
                 self.assertEqual(image_ref, integration["services"][name]["image"])
 

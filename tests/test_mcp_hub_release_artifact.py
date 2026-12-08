@@ -194,6 +194,93 @@ def test_package_contains_exact_importer_payload_and_binds_original_bytes(tmp_pa
         assert (output / name).read_bytes() == (report_dir / name).read_bytes()
 
 
+def _optional_fixture(tmp_path: Path):
+    context, images, image_tar, report_dir = _fixture(tmp_path)
+    service = "connector-rombuilder"
+    tag = f"gitea.example.com/jens/itworx-mcp-hub/{service}:{REVISION}-run-2468-attempt-1"
+    row = {
+        **images["connector-ingestion"],
+        "imageRef": f"{tag}@sha256:{'c' * 64}",
+        "archiveRef": tag,
+    }
+    for path in report_dir.iterdir():
+        if "connector-ingestion" in path.name:
+            path.rename(path.with_name(path.name.replace("connector-ingestion", service)))
+        elif path.name != "trivy-db-metadata.json":
+            path.unlink()
+    context["artifactName"] = f"hub-optional-release-candidate-rombuilder-{REVISION}"
+    return context, {service: row}, image_tar, report_dir
+
+
+def test_optional_rombuilder_payload_is_distinct_and_exact(tmp_path: Path) -> None:
+    context, images, image_tar, report_dir = _optional_fixture(tmp_path)
+    manifest = packager.package_rombuilder_artifact(
+        output_dir=tmp_path / "optional",
+        manifest_context=context,
+        images=images,
+        image_tar_path=image_tar,
+        report_dir=report_dir,
+    )
+    assert manifest["schema"] == "itworx.mcp-hub-optional-image-artifact/v1"
+    assert manifest["artifactName"] == context["artifactName"]
+    assert set(manifest["images"]) == {"connector-rombuilder"}
+    assert set(manifest["reports"]) == {
+        "vulnerability-connector-rombuilder.json",
+        "secret-connector-rombuilder.json",
+        "trivy-db-metadata.json",
+    }
+    assert len(list((tmp_path / "optional").iterdir())) == 5
+    with pytest.raises(packager.ArtifactRejected):
+        _package(tmp_path / "core", context, images, image_tar, report_dir)
+    assert len(packager.SERVICES) == 17
+    assert len(packager.REPORT_NAMES) == 35
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "core_inventory",
+        "wrong_registry",
+        "wrong_revision",
+        "wrong_run",
+        "missing_digest",
+        "other_service",
+        "core_artifact_name",
+        "extra_report",
+    ],
+)
+def test_optional_artifact_rejects_foreign_identity_or_inventory(
+    tmp_path: Path, mutation: str
+) -> None:
+    context, images, image_tar, report_dir = _optional_fixture(tmp_path)
+    row = images["connector-rombuilder"]
+    if mutation == "core_inventory":
+        images["connector-gitea"] = dict(row)
+    elif mutation == "wrong_registry":
+        row["imageRef"] = row["imageRef"].replace("gitea.example.com", "foreign.example")
+    elif mutation == "wrong_revision":
+        row["imageRef"] = row["imageRef"].replace(REVISION, "d" * 40)
+    elif mutation == "wrong_run":
+        row["imageRef"] = row["imageRef"].replace("run-2468", "run-2469")
+    elif mutation == "missing_digest":
+        row["imageRef"] = row["archiveRef"]
+    elif mutation == "other_service":
+        row["imageRef"] = row["imageRef"].replace("connector-rombuilder", "control-api")
+    elif mutation == "core_artifact_name":
+        context["artifactName"] = f"hub-release-candidate-{REVISION}"
+    else:
+        (report_dir / "secret-control-api.json").write_text("{}")
+    with pytest.raises(packager.ArtifactRejected):
+        packager.package_rombuilder_artifact(
+            output_dir=tmp_path / "optional",
+            manifest_context=context,
+            images=images,
+            image_tar_path=image_tar,
+            report_dir=report_dir,
+        )
+    assert not (tmp_path / "optional").exists()
+
+
 def test_canonicalizes_the_exact_workflow_run_timestamp_to_importer_format(
     tmp_path: Path,
 ) -> None:

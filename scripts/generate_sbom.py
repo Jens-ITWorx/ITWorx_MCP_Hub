@@ -85,7 +85,7 @@ def generate(repo_root: Path = ROOT) -> dict[str, Any]:
         "specVersion": "1.5",
         "version": 1,
         "metadata": {
-            "component": {"type": "application", "name": "itworx-mcp-hub", "version": "0.1.0"},
+            "component": {"type": "application", "name": "itworx-mcp-hub", "version": "1.0.0"},
             "sourceCommit": commit,
         },
         "components": [

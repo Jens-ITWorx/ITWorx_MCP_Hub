@@ -1,9 +1,9 @@
-@import "@fontsource/inter/400.css";
-@import "@fontsource/inter/500.css";
-@import "@fontsource/inter/600.css";
-@import "@fontsource/inter/700.css";
-@import "@fontsource/jetbrains-mono/400.css";
-@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/inter/latin-400.css";
+@import "@fontsource/inter/latin-500.css";
+@import "@fontsource/inter/latin-600.css";
+@import "@fontsource/inter/latin-700.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-500.css";
 
 /* Tokens -- derived from stitch_itworx_mcp_control_plane's
    itworx_mcp_hub_design_system/DESIGN.md ("Cyber-Neutral" dark-first
@@ -553,8 +553,16 @@ kbd { border: 1px solid var(--line); border-bottom-color: var(--ink-faint); bord
 .table-kind-clients th:nth-child(3) { width: 15%; }
 .table-kind-clients th:nth-child(4) { width: 30%; }
 .table-kind-clients th:nth-child(5) { width: 25%; }
-.table-kind-audit th:nth-child(4) { width: 29%; }
-.table-kind-audit th:nth-child(5) { width: 20%; }
+.table-kind-audit table { min-width: 980px; }
+.table-kind-audit th:nth-child(1) { width: 14%; }
+.table-kind-audit th:nth-child(2) { width: 14%; }
+.table-kind-audit th:nth-child(3) { width: 20%; }
+.table-kind-audit th:nth-child(4) { width: 13%; }
+.table-kind-audit th:nth-child(5) { width: 12%; }
+.table-kind-audit th:nth-child(6) { width: 10%; }
+.table-kind-audit th:nth-child(7) { width: 17%; }
+.table-kind-audit td { white-space: normal; overflow-wrap: anywhere; }
+.table-kind-audit td.nowrap { white-space: nowrap; }
 tbody tr { transition: background-color var(--motion-fast) ease; }
 tbody tr:hover { background: color-mix(in srgb, var(--surface-2-hover) 62%, transparent); }
 th { color: var(--ink-faint); font-weight: 600; padding: 9px 11px; border-bottom: 1px solid var(--line); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; font-family: var(--font-mono); background: color-mix(in srgb, var(--surface-2) 62%, transparent); }

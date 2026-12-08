@@ -144,6 +144,12 @@ def test_audit_search_matches_trace_id_without_exposing_search_to_viewers(
     matching = auditor.get("/api/audit", params={"q": trace_id})
     assert matching.status_code == 200
     assert [row["traceId"] for row in matching.json()["rows"]] == [trace_id]
+    row = matching.json()["rows"][0]
+    assert row["tool"] == "operator.search.fixture"
+    assert row["outcome"] == "success"
+    assert row["client"] is None
+    assert row["occurredAt"].endswith("+00:00") or "T" in row["occurredAt"]
+    assert "capped" not in matching.json()["page"]
 
     excluded_field = auditor.get("/api/audit", params={"q": "must-not-be-a-search-field"})
     assert excluded_field.status_code == 200

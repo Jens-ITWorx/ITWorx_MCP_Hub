@@ -16,6 +16,8 @@ from .config import OIDCSettings
 from .errors import InvalidToken, ProviderUnavailable, TokenExchangeError
 from .models import TokenSet, ValidatedClaims
 
+_JWKS_FORCED_COOLDOWN_SECONDS = 10.0
+
 
 class DiscoveryDocument(BaseModel):
     model_config = ConfigDict(extra="ignore", frozen=True)
@@ -60,6 +62,7 @@ class OIDCProviderClient:
         self._discovery_loaded = 0.0
         self._jwks: dict[str, dict[str, Any]] = {}
         self._jwks_loaded = 0.0
+        self._jwks_forced_at = float("-inf")
 
     def close(self) -> None:
         self._client.close()
@@ -182,7 +185,12 @@ class OIDCProviderClient:
             raise InvalidToken()
         keys = self._load_jwks()
         key = keys.get(kid)
-        if key is None:
+        # An unknown kid usually means the provider rotated its keys, so refetch.
+        # Tokens with a kid the provider never issued would otherwise force a JWKS
+        # request each; at most one forced refetch per cooldown keeps that bounded,
+        # and such a token is still rejected.
+        if key is None and time.monotonic() - self._jwks_forced_at >= _JWKS_FORCED_COOLDOWN_SECONDS:
+            self._jwks_forced_at = time.monotonic()
             keys = self._load_jwks(force=True)
             key = keys.get(kid)
         if key is None:

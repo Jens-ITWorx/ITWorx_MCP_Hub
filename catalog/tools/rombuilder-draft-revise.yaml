@@ -1,0 +1,363 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Draft Revise",
+    "slug": "rombuilder-draft-revise"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.draft.revise",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Revise only title, summary, or after for one exact ROMbuilder draft revision. Identity, source and build controls remain server-owned and immutable.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "$defs": {
+        "BoundedText": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "Coordinate": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "EncounterRate": {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "EncounterRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "species": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "method": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "level": {
+              "$ref": "#/$defs/TrainerLevel"
+            },
+            "levelRange": {
+              "items": {
+                "$ref": "#/$defs/TrainerLevel"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "title": "Levelrange",
+              "type": "array"
+            },
+            "rate": {
+              "$ref": "#/$defs/EncounterRate"
+            },
+            "condition": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "tableType": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "slot": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "encounterRate": {
+              "$ref": "#/$defs/EncounterRate"
+            }
+          },
+          "title": "EncounterRecord",
+          "type": "object"
+        },
+        "NonNegative": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ObjectRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "localId": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "x": {
+              "$ref": "#/$defs/Coordinate"
+            },
+            "y": {
+              "$ref": "#/$defs/Coordinate"
+            },
+            "sprite": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "movementType": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "facing": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "scriptLabel": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "visibilityFlag": {
+              "$ref": "#/$defs/BoundedText"
+            }
+          },
+          "title": "ObjectRecord",
+          "type": "object"
+        },
+        "OptionalText": {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "TrainerLevel": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "TrainerPartyMember": {
+          "additionalProperties": false,
+          "properties": {
+            "species": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "level": {
+              "$ref": "#/$defs/TrainerLevel"
+            },
+            "moves": {
+              "items": {
+                "$ref": "#/$defs/BoundedText"
+              },
+              "maxItems": 4,
+              "title": "Moves",
+              "type": "array"
+            },
+            "heldItem": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "ability": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "nature": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "gender": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "form": {
+              "$ref": "#/$defs/BoundedText"
+            }
+          },
+          "required": [
+            "species",
+            "level"
+          ],
+          "title": "TrainerPartyMember",
+          "type": "object"
+        },
+        "TrainerRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "localId": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "x": {
+              "$ref": "#/$defs/Coordinate"
+            },
+            "y": {
+              "$ref": "#/$defs/Coordinate"
+            },
+            "sprite": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "movementType": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "facing": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "scriptLabel": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "visibilityFlag": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "trainerClass": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "trainerClassId": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "trainerName": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "trainerId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "party": {
+              "items": {
+                "$ref": "#/$defs/TrainerPartyMember"
+              },
+              "maxItems": 6,
+              "minItems": 1,
+              "title": "Party",
+              "type": "array"
+            },
+            "partyFlags": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "encounterMusic": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "gender": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "trainerPicId": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "battleItems": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "doubleBattle": {
+              "title": "Doublebattle",
+              "type": "boolean"
+            },
+            "aiFlags": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "defeatFlag": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "reward": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "rewardMultiplier": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "acknowledgeSharedReward": {
+              "title": "Acknowledgesharedreward",
+              "type": "boolean"
+            },
+            "sightRange": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "preBattleDialogue": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "postBattleDialogue": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "rematchBehavior": {
+              "$ref": "#/$defs/BoundedText"
+            }
+          },
+          "title": "TrainerRecord",
+          "type": "object"
+        },
+        "WarpRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "buildingEntrance": {
+              "title": "Buildingentrance",
+              "type": "boolean"
+            },
+            "id": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "levelKind": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "localId": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "targetMap": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "targetName": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "targetWarp": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "x": {
+              "$ref": "#/$defs/Coordinate"
+            },
+            "y": {
+              "$ref": "#/$defs/Coordinate"
+            }
+          },
+          "title": "WarpRecord",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "draft_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "expected_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "patch": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "title": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "summary": {
+              "$ref": "#/$defs/OptionalText"
+            },
+            "after": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ObjectRecord"
+                },
+                {
+                  "$ref": "#/$defs/WarpRecord"
+                },
+                {
+                  "$ref": "#/$defs/TrainerRecord"
+                },
+                {
+                  "$ref": "#/$defs/EncounterRecord"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          "title": "DraftRevisionPatch",
+          "type": "object"
+        }
+      },
+      "required": [
+        "draft_id",
+        "expected_digest",
+        "patch"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 20000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"time"
 )
 
 type blob struct {
@@ -16,9 +17,10 @@ type blob struct {
 	Payload string `json:"payloadBase64"`
 }
 type result struct {
-	Dialect string          `json:"dialect"`
-	Config  json.RawMessage `json:"config"`
-	Blobs   []blob          `json:"blobs"`
+	Dialect      string          `json:"dialect"`
+	EpochCreated string          `json:"epochCreated"`
+	Config       json.RawMessage `json:"config"`
+	Blobs        []blob          `json:"blobs"`
 }
 
 func sum(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
@@ -30,6 +32,13 @@ func encoded(value any) []byte {
 	return data
 }
 func derive[T any](dialect string, raw json.RawMessage) result {
+	// Moby uses time.Unix(0, 0), whose location is time.Local. Preserve the
+	// resulting Go JSON spelling rather than substituting a UTC literal.
+	epoch := time.Unix(0, 0)
+	var epochCreated string
+	if err := json.Unmarshal(encoded(epoch), &epochCreated); err != nil {
+		panic(err)
+	}
 	var image struct {
 		RootFS struct {
 			DiffIDs []string `json:"diff_ids"`
@@ -45,7 +54,7 @@ func derive[T any](dialect string, raw json.RawMessage) result {
 		panic(err)
 	}
 	chain, parent := "", ""
-	output := result{Dialect: dialect, Config: raw, Blobs: []blob{}}
+	output := result{Dialect: dialect, EpochCreated: epochCreated, Config: raw, Blobs: []blob{}}
 	for index, diff := range image.RootFS.DiffIDs {
 		if chain == "" {
 			chain = diff
@@ -56,7 +65,7 @@ func derive[T any](dialect string, raw json.RawMessage) result {
 		if index == len(image.RootFS.DiffIDs)-1 {
 			legacy = original
 		} else {
-			if err := json.Unmarshal([]byte(`{"created":"1970-01-01T00:00:00Z"}`), &legacy); err != nil {
+			if err := json.Unmarshal(encoded(map[string]time.Time{"created": epoch}), &legacy); err != nil {
 				panic(err)
 			}
 		}
@@ -94,9 +103,14 @@ func main() {
 		panic(err)
 	}
 	outputs := []result{}
-	for _, input := range inputs {
-		outputs = append(outputs, derive[OldV1]("onbuild_null", input))
-		outputs = append(outputs, derive[NewV1]("onbuild_omitempty", input))
+	previousLocal := time.Local
+	defer func() { time.Local = previousLocal }()
+	for _, location := range []*time.Location{time.UTC, time.FixedZone("CET", 3600)} {
+		time.Local = location
+		for _, input := range inputs {
+			outputs = append(outputs, derive[OldV1]("onbuild_null", input))
+			outputs = append(outputs, derive[NewV1]("onbuild_omitempty", input))
+		}
 	}
 	fmt.Println(string(encoded(outputs)))
 }

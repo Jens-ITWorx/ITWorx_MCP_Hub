@@ -1,10 +1,11 @@
 import { Fragment, useState } from "react";
-import type { ResourceKind, ResourcePage, ResourceRecord } from "../contracts";
+import type { Health, ResourceKind, ResourcePage, ResourceRecord } from "../contracts";
+import { formatBrusselsTime } from "../format";
 import { Modal } from "./Modal";
 import { StatusPill } from "./StatusPill";
 
 export type Density = "comfortable" | "compact";
-export type ColumnKey = "name" | "status" | "project" | "summary" | "risk" | "decision" | "actions";
+export type ColumnKey = "time" | "name" | "status" | "project" | "summary" | "tool" | "client" | "outcome" | "risk" | "decision" | "actions";
 
 const ALL_COLUMNS: Record<ResourceKind, ColumnKey[]> = {
   projects: ["name", "status", "project", "summary"],
@@ -13,10 +14,20 @@ const ALL_COLUMNS: Record<ResourceKind, ColumnKey[]> = {
   connectors: ["name", "status", "project", "summary"],
   clients: ["name", "status", "project", "summary", "actions"],
   policies: ["name", "status", "project", "summary"],
-  audit: ["name", "status", "project", "summary", "decision"],
+  audit: ["time", "name", "tool", "client", "project", "outcome", "decision"],
 };
 
 export function columnsFor(kind: ResourceKind): ColumnKey[] { return ALL_COLUMNS[kind]; }
+
+const OUTCOME_TONE: Record<string, Health> = { success: "healthy", allowed: "healthy", denied: "degraded", rate_limited: "degraded", error: "unavailable", failed: "unavailable" };
+/** The raw audit outcome as its own pill (tone mapped, label verbatim), not the generic row status. */
+export function OutcomePill({ outcome }: { outcome: string }) {
+  const tone = OUTCOME_TONE[outcome.toLowerCase()] ?? "unknown";
+  const label = outcome.replaceAll("_", " ");
+  return <span className={`status status-${tone}`} aria-label={`Outcome: ${label}`}><span aria-hidden="true" />{label}</span>;
+}
+function outcomeCell(row: ResourceRecord) { return row.outcome ? <OutcomePill outcome={row.outcome} /> : <StatusPill value={row.status} />; }
+function timeCell(row: ResourceRecord) { return row.occurredAt ? <time dateTime={row.occurredAt}>{formatBrusselsTime(row.occurredAt)}</time> : "—"; }
 
 export function DataTable({
   data, kind, density, visibleColumns, onClientAction, onConfig, onTest, navigate, busyClientId,
@@ -54,10 +65,14 @@ export function DataTable({
           <caption className="sr-only">{kind} records</caption>
           <thead>
             <tr>
-              {show("name") && <th>Name</th>}
+              {show("time") && <th>Time</th>}
+              {show("name") && <th>{kind === "audit" ? "Event" : "Name"}</th>}
               {show("status") && <th>Status</th>}
               {show("project") && <th>Project</th>}
+              {show("tool") && <th>Tool</th>}
+              {show("client") && <th>Client</th>}
               {show("summary") && <th>Summary</th>}
+              {show("outcome") && <th>Outcome</th>}
               {kind === "tools" && show("risk") && <th>Risk</th>}
               {kind === "audit" && show("decision") && <th>Decision / trace</th>}
               {(kind === "clients" || kind === "tools") && show("actions") && <th>Actions</th>}
@@ -66,10 +81,14 @@ export function DataTable({
           <tbody>
             {data.rows.map((row) => (
               <tr key={row.id}>
-                {show("name") && <td>{name(row)}<small>{row.id}</small></td>}
+                {show("time") && <td className="nowrap">{timeCell(row)}</td>}
+                {show("name") && <td>{name(row)}{kind === "audit" ? null : <small>{row.id}</small>}</td>}
                 {show("status") && <td><StatusPill value={row.status} /></td>}
-                {show("project") && <td>{row.project ?? "—"}</td>}
+                {show("project") && <td>{row.project ?? "—"}{kind === "audit" && row.environment ? <small>{row.environment}</small> : null}</td>}
+                {show("tool") && <td>{row.tool ?? "—"}</td>}
+                {show("client") && <td>{row.client ?? "—"}</td>}
                 {show("summary") && <td>{row.summary}{row.onboardingStage ? <small>{row.onboardingStage}</small> : null}</td>}
+                {show("outcome") && <td>{outcomeCell(row)}</td>}
                 {kind === "tools" && show("risk") && <td>{row.risk ?? "R0"}</td>}
                 {kind === "audit" && show("decision") && <td>{row.decision ?? "unknown"}{row.traceId && <small>{row.traceId}</small>}</td>}
                 {(kind === "clients" || kind === "tools") && show("actions") && <td>{actions(row)}</td>}
@@ -79,7 +98,7 @@ export function DataTable({
         </table>
       </div>
       <div className="mobile-record-list" aria-label={`${kind} records`}>
-        {data.rows.map((row) => <article className="mobile-record" key={row.id}><div className="mobile-record-heading"><div>{name(row)}<small>{row.id}</small></div>{show("status") && <StatusPill value={row.status} />}</div><dl>{show("project") && <><dt>Project</dt><dd>{row.project ?? "—"}</dd></>}{show("summary") && <><dt>Summary</dt><dd>{row.summary}{row.onboardingStage ? <small>{row.onboardingStage}</small> : null}</dd></>}{kind === "tools" && show("risk") && <><dt>Risk</dt><dd><span className="risk-label" title="Risk classification">{row.risk ?? "R0"}</span></dd></>}{kind === "audit" && show("decision") && <><dt>Decision / trace</dt><dd>{row.decision ?? "unknown"}{row.traceId && <small>{row.traceId}</small>}</dd></>}</dl>{actions(row)}</article>)}
+        {data.rows.map((row) => <article className="mobile-record" key={row.id}><div className="mobile-record-heading"><div>{name(row)}{kind === "audit" ? (row.occurredAt ? <small>{timeCell(row)}</small> : null) : <small>{row.id}</small>}</div>{show("status") && <StatusPill value={row.status} />}{show("outcome") && outcomeCell(row)}</div><dl>{show("tool") && <><dt>Tool</dt><dd>{row.tool ?? "—"}</dd></>}{show("client") && <><dt>Client</dt><dd>{row.client ?? "—"}</dd></>}{show("project") && <><dt>Project</dt><dd>{row.project ?? "—"}</dd></>}{show("summary") && <><dt>Summary</dt><dd>{row.summary}{row.onboardingStage ? <small>{row.onboardingStage}</small> : null}</dd></>}{kind === "tools" && show("risk") && <><dt>Risk</dt><dd><span className="risk-label" title="Risk classification">{row.risk ?? "R0"}</span></dd></>}{kind === "audit" && show("decision") && <><dt>Decision / trace</dt><dd>{row.decision ?? "unknown"}{row.traceId && <small>{row.traceId}</small>}</dd></>}</dl>{actions(row)}</article>)}
       </div>
       <Modal
         open={confirmingAction !== null}

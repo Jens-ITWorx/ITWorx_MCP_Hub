@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
+import os
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -276,17 +277,25 @@ def _content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def _score_text(query: str, title: str, content: str) -> float:
-    terms = [term for term in re.findall(r"[\w-]{2,}", query.casefold())]
+def _query_terms(query: str) -> tuple[str, list[str]]:
+    folded_query = query.casefold()
+    return folded_query, re.findall(r"[\w-]{2,}", folded_query)
+
+
+def _score_folded(folded_query: str, terms: list[str], folded_title: str, content: str) -> float:
     if not terms:
         return 0.0
-    folded_title = title.casefold()
     folded_content = content.casefold()
     score = sum(folded_title.count(term) * 4 for term in terms)
     score += sum(folded_content.count(term) for term in terms)
-    if query.casefold() in folded_content:
+    if folded_query in folded_content:
         score += 2
     return float(score)
+
+
+def _score_text(query: str, title: str, content: str) -> float:
+    folded_query, terms = _query_terms(query)
+    return _score_folded(folded_query, terms, title.casefold(), content)
 
 
 class InMemoryKnowledgeIndex:
@@ -326,9 +335,12 @@ class InMemoryKnowledgeIndex:
             )
         self._indexing = True
         self._last_error = None
+        # Work on a copy and swap it in at the end: searches running on other
+        # threads keep iterating the previous mapping, never a mutating one.
+        documents = dict(self.documents)
         previous = {
             doc.external_ref: doc
-            for doc in self.documents.values()
+            for doc in documents.values()
             if doc.source_id == source.source_id and doc.state == "registered"
         }
         seen: set[str] = set()
@@ -339,6 +351,11 @@ class InMemoryKnowledgeIndex:
                 relative = path.relative_to(source.root.resolve(strict=True)).as_posix()
                 seen.add(relative)
                 try:
+                    # Size check before reading: one oversized file must not be
+                    # loaded (and re-encoded) just to be skipped.
+                    if path.stat().st_size > source.max_file_bytes:
+                        skipped += 1
+                        continue
                     text = path.read_text(encoding="utf-8")
                     if len(text.encode("utf-8")) > source.max_file_bytes:
                         skipped += 1
@@ -374,14 +391,14 @@ class InMemoryKnowledgeIndex:
                         content=parsed,
                         chunks=self.chunker.chunk(parsed),
                     )
-                    self.documents[key] = document
+                    documents[key] = document
                     indexed += 1
                 except (OSError, UnicodeDecodeError):
                     skipped += 1
             tombstoned = 0
             for relative, old in previous.items():
                 if relative not in seen:
-                    self.documents[old.document_id] = old.model_copy(
+                    documents[old.document_id] = old.model_copy(
                         update={
                             "state": "deleted",
                             "content": "",
@@ -391,6 +408,7 @@ class InMemoryKnowledgeIndex:
                         }
                     )
                     tombstoned += 1
+            self.documents = documents
             self._last_completed_at = datetime.now(UTC)
             return IndexReport(
                 source_ref=source.source_ref,
@@ -407,7 +425,15 @@ class InMemoryKnowledgeIndex:
 
     def _iter_files(self, source: RegisteredSource) -> Iterable[Path]:
         root = source.root.resolve(strict=True)
-        for path in sorted(root.rglob("*"), key=lambda item: item.as_posix().casefold()):
+        candidates: list[Path] = []
+        for directory, subdirectories, filenames in os.walk(root):
+            # Prune excluded directories instead of walking .git/node_modules/.venv
+            # in full and discarding every entry afterwards.
+            subdirectories[:] = [
+                name for name in subdirectories if name not in source.excluded_dirs
+            ]
+            candidates.extend(Path(directory, name) for name in filenames)
+        for path in sorted(candidates, key=lambda item: item.as_posix().casefold()):
             if not path.is_file():
                 continue
             relative = path.relative_to(root)
@@ -464,7 +490,11 @@ class InMemoryKnowledgeIndex:
             raise ValueError("limit must be between 1 and 20")
         selected = tuple(sorted(str(value) for value in source_types))
         page_cursor = decode_cursor(cursor, str(project_id), query, *selected)
-        hits: list[SearchHit] = []
+        folded_query, terms = _query_terms(query)
+        # Rank lightweight matches first and build full hits (with their snippet)
+        # only for the returned page. The sequence number keeps the sort stable,
+        # so the order is exactly that of sorting complete hits.
+        matches: list[tuple[float, str, str, int, DocumentRecord, ChunkRecord]] = []
         for document in self.documents.values():
             if (
                 document.project_id != project_id
@@ -472,28 +502,35 @@ class InMemoryKnowledgeIndex:
                 or (selected and str(document.source_type) not in selected)
             ):
                 continue
+            folded_title = document.title.casefold()
             for chunk in document.chunks:
-                score = _score_text(query, document.title, chunk.text)
+                score = _score_folded(folded_query, terms, folded_title, chunk.text)
                 if score <= 0:
                     continue
-                hits.append(
-                    SearchHit(
-                        uri=document.uri,
-                        title=document.title,
-                        path=document.external_ref,
-                        source_type=document.source_type,
-                        source_revision=document.source_revision,
-                        repository_ref=document.repository_ref,
-                        repository_commit=document.repository_commit,
-                        content_hash=document.content_hash,
-                        modified_at=document.modified_at,
-                        snippet=safe_snippet(chunk.text),
-                        score=score,
-                        truncated=len(chunk.text.encode("utf-8")) > 2000,
-                    )
+                matches.append(
+                    (-score, document.uri, document.external_ref, len(matches), document, chunk)
                 )
-        hits.sort(key=lambda hit: (-hit.score, hit.uri, hit.path))
-        page = hits[page_cursor.offset : page_cursor.offset + limit]
+        matches.sort(key=lambda item: item[:4])
+        page = [
+            SearchHit(
+                uri=document.uri,
+                title=document.title,
+                path=document.external_ref,
+                source_type=document.source_type,
+                source_revision=document.source_revision,
+                repository_ref=document.repository_ref,
+                repository_commit=document.repository_commit,
+                content_hash=document.content_hash,
+                modified_at=document.modified_at,
+                snippet=safe_snippet(chunk.text),
+                score=-negative_score,
+                truncated=len(chunk.text.encode("utf-8")) > 2000,
+            )
+            for negative_score, _, _, _, document, chunk in matches[
+                page_cursor.offset : page_cursor.offset + limit
+            ]
+        ]
+        hits = matches
         next_offset = page_cursor.offset + len(page)
         next_cursor = (
             encode_cursor(next_offset, str(project_id), query, *selected)

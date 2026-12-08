@@ -23,8 +23,8 @@ test.describe("operator review regressions", () => {
   test("catalog scope stays locked until an explicit apply finishes", async ({ page }) => {
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
-    await page.route("**/api/catalog/preview", (route) => route.fulfill({ json: { valid: true, changes: ["Review fixture change"], errors: [] } }));
-    await page.route("**/api/catalog/apply", async (route) => { await pending; await route.fulfill({ json: { accepted: true, message: "Reviewed catalog apply completed" } }); });
+    await page.route("**/api/catalog/projects/*/preview", (route) => route.fulfill({ json: { valid: true, scope: "project", planHash: "a".repeat(64), changes: ["Review fixture change"], errors: [] } }));
+    await page.route("**/api/catalog/projects/*/apply", async (route) => { expect(route.request().postDataJSON()).toEqual({ planHash: "a".repeat(64) }); await pending; await route.fulfill({ json: { accepted: true, message: "Reviewed catalog apply completed" } }); });
     await page.goto("/tools?project=ludarium");
     const workflow = page.locator(".workflow-panel").filter({ has: page.getByRole("heading", { name: "Catalog validation and preview" }) });
     await workflow.getByRole("button", { name: "Validate and preview" }).click();

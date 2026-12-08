@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import time
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from functools import wraps
 from typing import Any, TypeVar, cast
 
@@ -23,6 +24,14 @@ class PolicyDenied(PermissionError):
 T = TypeVar("T", bound=Callable[..., Any])
 
 
+# Connectors whose governed call is in progress in this thread or task. Kept per
+# context rather than on the connector, so a concurrent call in another worker
+# thread can never see another call's flag and skip its own governance.
+_GOVERNANCE_DISPATCH: ContextVar[frozenset[int]] = ContextVar(
+    "itworx_governance_dispatch", default=frozenset()
+)
+
+
 def governed_tool(tool: str) -> Callable[[T], T]:
     """Decorate direct connector tool methods with the shared governance lifecycle."""
 
@@ -30,7 +39,7 @@ def governed_tool(tool: str) -> Callable[[T], T]:
         @wraps(method)
         def wrapped(self: Any, context: Any, *args: Any, **kwargs: Any) -> Any:
             governance = getattr(self, "governance", None)
-            if governance is None or getattr(self, "_governance_dispatch", False):
+            if governance is None or id(self) in _GOVERNANCE_DISPATCH.get():
                 return method(self, context, *args, **kwargs)
             bound = inspect.signature(method).bind(self, context, *args, **kwargs)
             arguments = {
@@ -50,13 +59,13 @@ def governed_tool(tool: str) -> Callable[[T], T]:
                 connector=getattr(self, "connector_type", "connector"),
                 arguments=arguments,
             )
-            self._governance_dispatch = True
+            token = _GOVERNANCE_DISPATCH.set(_GOVERNANCE_DISPATCH.get() | {id(self)})
             try:
                 return governance.invoke(
                     policy_context, lambda: method(self, context, *args, **kwargs)
                 )
             finally:
-                self._governance_dispatch = False
+                _GOVERNANCE_DISPATCH.reset(token)
 
         return cast(T, wrapped)
 
@@ -85,6 +94,19 @@ class Governance:
                 )
             )
             raise PolicyDenied(trace)
+        if trace.decision == Decision.ALLOW_WITH_APPROVAL:
+            # No approval workflow exists yet, so an approval-gated call must not execute.
+            denied = trace.model_copy(update={"reason_code": "APPROVAL_UNAVAILABLE"})
+            self.audit.append(
+                AuditEvent.from_context(
+                    context,
+                    denied,
+                    outcome="denied",
+                    started=started,
+                    error_code=denied.reason_code,
+                )
+            )
+            raise PolicyDenied(denied)
         if self.rate_limiter is not None:
             try:
                 self.rate_limiter.check(

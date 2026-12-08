@@ -7,6 +7,7 @@ import pytest
 
 from services.runtime.connector_stitch import (
     PUBLIC_TO_UPSTREAM,
+    PUBLIC_TOOL_DEFINITIONS,
     UPSTREAM_TO_PUBLIC,
     rewrite_request,
     rewrite_response,
@@ -32,9 +33,23 @@ def test_stitch_rewrites_registered_calls_and_denies_unknown_tools() -> None:
 
 def test_stitch_discovery_drops_unreviewed_upstream_tools() -> None:
     response = {"result": {"tools": [{"name": "get_screen"}, {"name": "delete_project"}]}}
-    assert rewrite_response(response, "tools/list")["result"]["tools"] == [
-        {"name": "stitch.screen.get"}
-    ]
+    tools = rewrite_response(response, "tools/list")["result"]["tools"]
+    assert [tool["name"] for tool in tools] == ["stitch.screen.get"]
+    assert tools[0]["inputSchema"]["required"] == ["name"]
+    assert len(str(tools[0])) < 1_000
+
+
+def test_stitch_discovery_contract_is_bounded_for_chatgpt() -> None:
+    upstream = {
+        "result": {
+            "tools": [
+                {"name": name, "description": "x" * 100_000, "inputSchema": {}}
+                for name in UPSTREAM_TO_PUBLIC
+            ]
+        }
+    }
+    rewritten = rewrite_response(upstream, "tools/list")
+    assert len(str(rewritten)) < 20_000
 
 
 def test_stitch_screen_get_manifest_matches_live_google_mcp_contract() -> None:
@@ -45,6 +60,25 @@ def test_stitch_screen_get_manifest_matches_live_google_mcp_contract() -> None:
 
     assert schema["required"] == ["name"]
     assert set(schema["properties"]) == {"name"}
+
+
+def test_stitch_published_schemas_satisfy_the_worker_parity_gate() -> None:
+    """Every published Stitch schema must pass the worker's input-schema parity.
+
+    The worker (services/runtime/state_sync.py) refuses readiness when a
+    connector requires an argument the governed catalog does not require, or
+    when the catalog requires an argument the connector does not accept.
+    """
+    manifests = {}
+    for path in (ROOT / "catalog/tools").glob("stitch-*.yaml"):
+        spec = json.loads(path.read_text(encoding="utf-8"))["spec"]
+        manifests[spec["canonicalName"]] = spec["inputSchema"]
+    for public_name, definition in PUBLIC_TOOL_DEFINITIONS.items():
+        governed = manifests.get(public_name)
+        assert governed is not None, public_name
+        governed_required = set(governed.get("required", []))
+        assert set(definition["required"]) <= governed_required, public_name
+        assert governed_required <= set(definition["properties"]), public_name
 
 
 def test_stitch_api_key_and_only_mcp_headers_reach_google() -> None:

@@ -1,0 +1,34 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Chimera Build Preflight",
+    "slug": "rombuilder-chimera-build-preflight"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.chimera.build.preflight",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Read the current Chimera build blockers without materializing source or starting a build: draft approval state, source-plan blockers and primary build-profile readiness.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

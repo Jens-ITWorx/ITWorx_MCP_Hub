@@ -170,12 +170,29 @@ CONTROLLED_KNOWLEDGE_INGESTION_WRITE_TOOLS = frozenset(
     }
 )
 
+CONTROLLED_ROMBUILDER_WRITE_TOOLS = frozenset(
+    {
+        "rombuilder.draft.propose",
+        "rombuilder.authoring.object.propose",
+        "rombuilder.authoring.warp.propose",
+        "rombuilder.authoring.trainer.propose",
+        "rombuilder.authoring.encounter.propose",
+        "rombuilder.authoring.progression.propose",
+        "rombuilder.draft.review",
+        "rombuilder.draft.revise",
+        "rombuilder.draft.discard",
+        "rombuilder.chimera.build.start",
+        "rombuilder.build.cancel",
+    }
+)
+
 GITEA_LIFECYCLE_TOOLS = frozenset(
     {"gitea.pullrequest.sync", "gitea.pullrequest.merge", "gitea.branch.delete"}
 )
 APPOPS_LIFECYCLE_TOOLS = frozenset(
     {
         "server.appops.self_upgrade.apply",
+        "server.operation.request",
         "server.operation.execute",
         "server.deployment.apply",
         "server.deployment.rollback",
@@ -446,6 +463,7 @@ def validate_catalog(errors: list[str], warnings: list[str]) -> dict[str, int]:
             or canonical_name in CONTROLLED_STITCH_WRITE_TOOLS
             or canonical_name in CONTROLLED_OPENCODE_WRITE_TOOLS
             or canonical_name in CONTROLLED_KNOWLEDGE_INGESTION_WRITE_TOOLS
+            or canonical_name in CONTROLLED_ROMBUILDER_WRITE_TOOLS
         )
         if spec.get("readOnly") is not True and not controlled_write:
             add_error(errors, f"ToolManifest/{slug} is not an approved controlled write tool")

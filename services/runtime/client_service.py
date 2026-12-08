@@ -17,6 +17,10 @@ from packages.hub_clients import (
     generate_config,
 )
 from services.control_api.auth.models import AuthenticatedPrincipal
+from services.control_api.contextforge.client import (
+    ROMBUILDER_PRODUCTION_SERVER_ID,
+    ROMBUILDER_PRODUCTION_SERVER_NAME,
+)
 from services.control_api.persistence.models import (
     AuditEventRow,
     ClientBindingRow,
@@ -97,16 +101,27 @@ class PersistentClientService:
             )
             if environment_row is None:
                 raise ValueError("client environment is not registered")
-            server = session.scalar(
-                select(VirtualServerRow).where(
-                    VirtualServerRow.workspace_id == workspace_id,
-                    VirtualServerRow.project_id == project_row.id,
-                    VirtualServerRow.environment_id == environment_row.id,
-                    VirtualServerRow.enabled.is_(True),
-                )
+            scope = select(VirtualServerRow).where(
+                VirtualServerRow.workspace_id == workspace_id,
+                VirtualServerRow.project_id == project_row.id,
+                VirtualServerRow.environment_id == environment_row.id,
             )
-            if server is None:
+            if project == "rombuilder" and environment == "prod":
+                # Reserve a real pending identity before signed activation can
+                # publish ROM. Neither this row nor its binding grants access.
+                servers = session.scalars(scope).all()
+                if (
+                    len(servers) != 1
+                    or servers[0].id != ROMBUILDER_PRODUCTION_SERVER_ID
+                    or servers[0].slug != ROMBUILDER_PRODUCTION_SERVER_NAME
+                ):
+                    raise ValueError("client ROM production server is not uniquely registered")
+            else:
+                enabled_server = session.scalar(scope.where(VirtualServerRow.enabled.is_(True)))
+                servers = [enabled_server] if enabled_server is not None else []
+            if len(servers) != 1:
                 raise ValueError("client environment has no enabled virtual server")
+            server = servers[0]
             row = ClientRow(
                 id=client_id,
                 workspace_id=workspace_id,

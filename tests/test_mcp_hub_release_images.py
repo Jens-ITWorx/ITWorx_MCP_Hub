@@ -126,6 +126,7 @@ def _docker29_oci_fixture(
     tmp_path: Path,
     *,
     layer_count: int = 1,
+    services: tuple[str, ...] = producer.ALL_SERVICES,
 ) -> tuple[Path, dict[str, bytes | None], dict[str, dict[str, str]], dict[str, str]]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     revision = "a" * 40
@@ -163,17 +164,31 @@ def _docker29_oci_fixture(
     docker_manifest: list[dict[str, object]] = []
     index_descriptors: list[dict[str, object]] = []
 
-    for service in producer.ALL_SERVICES:
+    for service in services:
         if service in producer.LOCAL_BUILD_SERVICES:
             reference = f"{producer.IMAGE_REPOSITORIES[service]}:{revision}"
         elif service == "contextforge":
             reference = f"itworx-mcp-hub/contextforge-schema:{revision}"
-        elif service == "connector-ingestion":
-            reference = f"{producer.IMAGE_PREFIX}/connector-ingestion:{revision}-run-123-attempt-1"
+        elif service in ("connector-ingestion", "connector-rombuilder"):
+            reference = f"{producer.IMAGE_PREFIX}/{service}:{revision}-run-123-attempt-1"
         else:
             reference = producer.EXTERNAL_IMAGES[service][1]
 
         labels: dict[str, str] = {}
+        if services == producer.SECURITY_BASE_SERVICES:
+            reference = (
+                f"{producer.IMAGE_PREFIX}/{service}:{revision}"
+                "-controller-build-4aaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            )
+            labels = {
+                "org.itworx.security-base.repository": producer.REPOSITORY,
+                "org.itworx.security-base.revision": metadata["revision"],
+                "org.itworx.security-base.tree": metadata["tree"],
+                "org.itworx.security-base.built-at": metadata["builtAt"],
+                "org.itworx.security-base.parent": (
+                    producer._security_preparation_module().PARENT_IMAGES[service]
+                ),
+            }
         if service not in producer.EXTERNAL_IMAGES:
             for key, label in producer.OCI_LABELS.items():
                 labels[key] = (
@@ -417,6 +432,267 @@ def test_fixed_image_contract_is_17_services_with_12_compose_builds() -> None:
         producer._validate_local_refs(wrong_ref, revision)
 
 
+def test_redis_vendor_pin_is_the_exact_official_alpine_manifest_in_both_composes():
+    import yaml
+
+    reference = (
+        "redis:8.10.2-alpine3.23@sha256:"
+        "16b124a2d3eacd620d917ead6fd26cbf1f1d7117fa94122398971931cfe2d403"
+    )
+    assert producer.EXTERNAL_IMAGES["redis"] == (reference, "redis:8.10.2-alpine3.23")
+    for relative in (
+        "infrastructure/compose/docker-compose.yml",
+        "infrastructure/compose/docker-compose.wp050-integration.yml",
+    ):
+        model = yaml.safe_load((ROOT / relative).read_text(encoding="utf-8"))
+        redis = model["services"]["redis"]
+        assert redis["image"] == reference
+        assert "ports" not in redis
+    production = yaml.safe_load(
+        (ROOT / "infrastructure/compose/docker-compose.yml").read_text(encoding="utf-8")
+    )["services"]["redis"]
+    assert production["entrypoint"] == ["sh", "/opt/itworx/redis-entrypoint.sh"]
+    assert production["healthcheck"]["test"] == ["CMD", "sh", "/opt/itworx/redis-healthcheck.sh"]
+    assert production["secrets"] == ["redis_password"]
+    assert production["environment"]["REDIS_AUTH_ENABLED"] == "${REDIS_AUTH_ENABLED:-false}"
+
+
+def test_redis_cache_is_bounded_by_its_container():
+    # On 2026-10-22 an unbounded allkeys-lru Redis grew to 21 GB and drove the Unraid host into
+    # a global OOM. The qualified entrypoint sets no maxmemory (changing it needs a new native
+    # qualification), so the container limit keeps growth inside the Redis cgroup.
+    import yaml
+
+    production = yaml.safe_load(
+        (ROOT / "infrastructure/compose/docker-compose.yml").read_text(encoding="utf-8")
+    )["services"]["redis"]
+    assert production["mem_limit"] == "2g"
+
+
+def previous_pin() -> str:
+    return json.loads(
+        (ROOT / "evidence/WP-400/REDIS_VENDOR_QUALIFICATION_20261016.json").read_text(
+            encoding="utf-8"
+        )
+    )["imageRef"]
+
+
+def previous_trivy_binary() -> str:
+    return json.loads(
+        (ROOT / "evidence/WP-400/REDIS_VENDOR_QUALIFICATION_20261016.json").read_text(
+            encoding="utf-8"
+        )
+    )["nativeQualification"]["trivyBinarySha256"]
+
+
+def test_redis_native_qualification_binds_exact_image_wrappers_and_negative_auth():
+    evidence = json.loads(
+        (ROOT / "evidence/WP-400/REDIS_VENDOR_QUALIFICATION_20261106.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert evidence["schema"] == "itworx.redis-vendor-image-qualification/v1"
+    native = evidence["nativeQualification"]
+    resolution = evidence["publicResolution"]
+    assert native["status"] == "passed"
+    assert native["reference"] == resolution["reference"] == evidence["imageRef"]
+    assert native["imageId"] == resolution["configDigest"] == evidence["imageId"]
+    assert resolution["redisVersion"] == native["runtime"]["redisVersion"] == "8.10.2"
+    assert resolution["platform"] == "linux/amd64"
+    assert native["runtime"]["uid"] == 10001
+    for key, value in native["runtime"].items():
+        if key not in {"redisVersion", "uid"}:
+            assert value is True
+    assert set(native["runtime"]) == {
+        "redisVersion",
+        "uid",
+        "authDisabledPingSetGet",
+        "authEnabledPingSetGet",
+        "missingSecretRejected",
+        "emptySecretRejected",
+        "unsafeModeRejected",
+        "wrongUidRejected",
+        "wrongGidRejected",
+        "anonymousRejected",
+        "wrongPasswordRejected",
+        "wrongHealthCredentialRejected",
+    }
+    for name in ("entrypoint.sh", "healthcheck.sh"):
+        assert (
+            native["wrapperSha256"][name]
+            == hashlib.sha256(
+                (ROOT / "infrastructure/images/redis" / name).read_bytes()
+            ).hexdigest()
+        )
+    assert native["reports"]["vuln"]["vulnerabilities"] == {}
+    assert native["reports"]["secret"]["secrets"] == 0
+    assert native["trivyVersion"] == producer.TRIVY_VERSION
+    assert native["originalReportsUnchanged"] is True
+    assert native["ownProbeImageRemoved"] is True
+    assert native["productionDeployment"] is False
+    assert native["trivyBinarySha256"] == previous_trivy_binary()
+    assert evidence["previousImageRef"] == previous_pin()
+    assert evidence["nativeQualificationProven"] is True
+    # This qualification snapshot precedes the separate Root compatibility
+    # release and new whole-core qualification; it does not attest deployment.
+    for flag in (
+        "rootCompatibilityLiveProven",
+        "sourceGateProven",
+        "freshCoreQualified",
+        "deployed",
+    ):
+        assert evidence[flag] is False
+
+
+def test_optional_single_image_archive_is_normalized_without_extending_core(tmp_path):
+    raw, _members, images, metadata = _docker29_oci_fixture(
+        tmp_path, services=producer.ROMBUILDER_SERVICES
+    )
+    output = tmp_path / "optional.tar"
+    producer._normalize_docker_archive(
+        raw, output, images, metadata=metadata, services=producer.ROMBUILDER_SERVICES
+    )
+    with tarfile.open(output, "r:") as archive:
+        manifest = json.load(archive.extractfile("manifest.json"))
+    assert len(manifest) == 1
+    assert manifest[0]["RepoTags"] == [images["connector-rombuilder"]["archiveRef"]]
+    with pytest.raises(producer.BuildRejected):
+        producer._normalize_docker_archive(raw, tmp_path / "core.tar", images, metadata=metadata)
+
+
+@pytest.mark.parametrize(
+    "mutation", ["user", "entrypoint", "service", "duplicate_service", "title"]
+)
+def test_optional_image_role_cannot_substitute_another_service(mutation):
+    config = {
+        "User": "10001:10001",
+        "Entrypoint": ["python", "-m", "services.runtime"],
+        "Env": ["SERVICE_NAME=connector-rombuilder"],
+        "Labels": {"org.opencontainers.image.title": "itworx-mcp-hub-connector-rombuilder"},
+    }
+    producer._validate_rombuilder_role({"config": config})
+    if mutation == "user":
+        config["User"] = "root"
+    elif mutation == "entrypoint":
+        config["Entrypoint"] = ["sh"]
+    elif mutation == "service":
+        config["Env"] = ["SERVICE_NAME=control-api"]
+    elif mutation == "duplicate_service":
+        config["Env"].append("SERVICE_NAME=control-api")
+    else:
+        config["Labels"]["org.opencontainers.image.title"] = "itworx-mcp-hub-control-api"
+    with pytest.raises(producer.BuildRejected, match="exact ROMbuilder runtime role"):
+        producer._validate_rombuilder_role({"config": config})
+
+
+def test_optional_build_cannot_mix_security_preparation_or_select_arbitrary_inventory(tmp_path):
+    with pytest.raises(producer.BuildRejected, match="preparation mode"):
+        producer._run_build(
+            revision="a" * 40,
+            run_id=1,
+            output=tmp_path / "out",
+            environ={},
+            prepare_security_bases=True,
+            optional_rombuilder=True,
+        )
+    with pytest.raises(producer.BuildRejected, match="scanner inventory"):
+        producer._install_and_scan(
+            images={},
+            temp_root=tmp_path,
+            env={},
+            cwd=tmp_path,
+            runner=subprocess.run,
+            services=("control-api",),
+        )
+
+
+@pytest.mark.parametrize("changed_pull", [False, True])
+def test_optional_publication_pulls_its_own_digest_and_rejects_identity_drift(
+    monkeypatch, changed_pull
+):
+    metadata = {
+        "revision": "a" * 40,
+        "tree": "b" * 40,
+        "buildId": "a" * 12,
+        "builtAt": "2026-10-15T14:00:00.000Z",
+        "sourceDateEpoch": "1792072800",
+    }
+    labels = {
+        key: metadata[value] if value in metadata else value
+        for key, value in producer.OCI_LABELS.items()
+    }
+    labels["org.opencontainers.image.title"] = "itworx-mcp-hub-connector-rombuilder"
+    inspected = {
+        "imageId": "sha256:" + "c" * 64,
+        "config": {
+            "User": "10001:10001",
+            "Entrypoint": ["python", "-m", "services.runtime"],
+            "Env": ["SERVICE_NAME=connector-rombuilder"],
+            "Labels": labels,
+        },
+    }
+    reads = []
+    commands = []
+
+    def inspect_image(reference, *_args, **_kwargs):
+        reads.append(reference)
+        return (
+            {**inspected, "imageId": "sha256:" + "e" * 64}
+            if changed_pull and "@" in reference
+            else inspected
+        )
+
+    def runner(command, **kwargs):
+        commands.append(command)
+        assert kwargs.get("stderr") in (None, subprocess.DEVNULL) or kwargs.get("capture_output")
+        if "--raw" in command:
+            return subprocess.CompletedProcess(command, 1, "", f"ERROR: {command[-1]}: not found")
+        if "--format" in command:
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                json.dumps(
+                    {
+                        "digest": "sha256:" + "d" * 64,
+                        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                        "size": 123,
+                    }
+                ),
+                "",
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(producer, "_inspect_image", inspect_image)
+
+    def publish():
+        return producer._build_and_publish_ingestion(
+            root=ROOT,
+            revision=metadata["revision"],
+            tree=metadata["tree"],
+            epoch=metadata["sourceDateEpoch"],
+            built_at=metadata["builtAt"],
+            run_id=42,
+            attempt=2,
+            env={},
+            cwd=ROOT,
+            runner=runner,
+            rombuilder=True,
+        )
+
+    if changed_pull:
+        with pytest.raises(producer.BuildRejected, match="differs from the local build"):
+            publish()
+    else:
+        immutable_ref, tag = publish()
+        assert immutable_ref == tag + "@sha256:" + "d" * 64
+        assert tag.endswith(f"connector-rombuilder:{metadata['revision']}-run-42-attempt-2")
+    assert len(reads) == 2
+    assert "@sha256:" in reads[-1]
+    build = next(command for command in commands if command[1] == "build")
+    assert "SERVICE_NAME=connector-rombuilder" in build
+    assert "SERVICE_NAME=connector-ingestion" not in build
+
+
 def test_manifest_descriptor_is_strict_and_digest_bound() -> None:
     digest = "sha256:" + "d" * 64
     descriptor = {
@@ -493,7 +769,9 @@ def test_independent_go_reference_matches_exact_legacy_wire_bytes(case):
         row["name"]: base64.b64decode(row["payloadBase64"], validate=True) for row in case["blobs"]
     }
     actual = producer._moby_v1_metadata(
-        case["config"], legacy_onbuild=case["dialect"] == "onbuild_null"
+        case["config"],
+        legacy_onbuild=case["dialect"] == "onbuild_null",
+        epoch_created=case["epochCreated"],
     )
     assert actual == expected
 
@@ -502,6 +780,11 @@ def test_go_reference_fixture_is_bound_to_its_reproducible_generator():
     fixture = json.loads((ROOT / "tests/fixtures/moby_v1_golden.json").read_text(encoding="utf-8"))
     assert fixture["schema"] == "itworx.moby-v1-wire-golden/v1"
     assert fixture["goVersion"] == "go1.27.2"
+    assert len(fixture["cases"]) == 8
+    assert {case["epochCreated"] for case in fixture["cases"]} == {
+        "1970-01-01T00:00:00Z",
+        "1970-01-01T01:00:00+01:00",
+    }
     assert (
         fixture["referenceMainSha256"]
         == hashlib.sha256(
@@ -514,7 +797,7 @@ def test_go_reference_fixture_is_bound_to_its_reproducible_generator():
     ]
 
 
-def _moby_v1_fixture(members, *, legacy_onbuild=True):
+def _moby_v1_fixture(members, *, legacy_onbuild=True, epoch_created="1970-01-01T00:00:00Z"):
     # Faithful classic Moby saveConfig/CreateID serialization for the fixed
     # single-layer images above, independent of the production normalizer.
     zero = {
@@ -561,7 +844,7 @@ def _moby_v1_fixture(members, *, legacy_onbuild=True):
                     "os": "linux",
                 }
             else:
-                body = {"created": "1970-01-01T00:00:00Z", "container_config": zero}
+                body = {"created": epoch_created, "container_config": zero}
             preimage = {**body, "layer_id": chain}
             if parent:
                 preimage["parent"] = "sha256:" + parent
@@ -584,23 +867,69 @@ def _moby_v1_fixture(members, *, legacy_onbuild=True):
 
 @pytest.mark.parametrize("legacy_onbuild", [True, False])
 @pytest.mark.parametrize("layer_count", [1, 2])
+@pytest.mark.parametrize("epoch_created", ["1970-01-01T00:00:00Z", "1970-01-01T01:00:00+01:00"])
+@pytest.mark.parametrize(
+    "services",
+    [producer.ALL_SERVICES, producer.SECURITY_BASE_SERVICES, producer.ROMBUILDER_SERVICES],
+)
 def test_moby_v1_compatibility_metadata_preserves_exact_importer_bytes(
-    tmp_path, legacy_onbuild, layer_count
+    tmp_path, legacy_onbuild, layer_count, epoch_created, services
 ):
-    raw, members, images, metadata = _docker29_oci_fixture(tmp_path, layer_count=layer_count)
+    raw, members, images, metadata = _docker29_oci_fixture(
+        tmp_path, layer_count=layer_count, services=services
+    )
     expected = tmp_path / "expected.tar"
-    producer._normalize_docker_archive(raw, expected, images, metadata=metadata)
-    extended, _added = _moby_v1_fixture(members, legacy_onbuild=legacy_onbuild)
+    producer._normalize_docker_archive(raw, expected, images, metadata=metadata, services=services)
+    extended, _added = _moby_v1_fixture(
+        members, legacy_onbuild=legacy_onbuild, epoch_created=epoch_created
+    )
     raw_compat = tmp_path / "with-compat.tar"
     _write_archive_fixture(raw_compat, extended)
     actual = tmp_path / "actual.tar"
-    producer._normalize_docker_archive(raw_compat, actual, images, metadata=metadata)
+    producer._normalize_docker_archive(
+        raw_compat, actual, images, metadata=metadata, services=services
+    )
     assert actual.read_bytes() == expected.read_bytes()
 
 
-def test_content_addressed_foreign_json_is_still_rejected(tmp_path):
+@pytest.mark.parametrize("legacy_onbuild", [True, False])
+@pytest.mark.parametrize(
+    "epoch_created",
+    [
+        "1970-01-01T02:00:00+02:00",
+        "1969-12-31T19:00:00-05:00",
+        "1970-01-01T01:00:01+01:00",
+    ],
+)
+def test_self_consistent_unapproved_epoch_metadata_is_rejected(
+    tmp_path, legacy_onbuild, epoch_created
+):
+    _raw, members, images, metadata = _docker29_oci_fixture(tmp_path, layer_count=2)
+    extended, _added = _moby_v1_fixture(
+        members, legacy_onbuild=legacy_onbuild, epoch_created=epoch_created
+    )
+    raw = tmp_path / "unapproved-epoch.tar"
+    _write_archive_fixture(raw, extended)
+    output = tmp_path / "unapproved-output.tar"
+    with pytest.raises(producer.BuildRejected, match="unreferenced image blob"):
+        producer._normalize_docker_archive(raw, output, images, metadata=metadata)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "epoch_created",
+    ["1970-01-01T02:00:00+02:00", "1970-01-01T01:00:01+01:00", "fixture-private-epoch"],
+)
+def test_moby_epoch_parameter_cannot_extend_derived_profiles(epoch_created):
+    with pytest.raises(producer.BuildRejected) as error:
+        producer._moby_v1_metadata({}, epoch_created=epoch_created)
+    assert str(error.value) == "Docker legacy metadata epoch profile is outside the fixed contract"
+
+
+@pytest.mark.parametrize("epoch_created", ["1970-01-01T00:00:00Z", "1970-01-01T01:00:00+01:00"])
+def test_content_addressed_foreign_json_is_still_rejected(tmp_path, epoch_created):
     _raw, members, images, metadata = _docker29_oci_fixture(tmp_path)
-    extended, _added = _moby_v1_fixture(members)
+    extended, _added = _moby_v1_fixture(members, epoch_created=epoch_created)
     payload = b'{"id":"foreign","created":null,"os":"linux"}'
     extended["blobs/sha256/" + hashlib.sha256(payload).hexdigest()] = payload
     raw = tmp_path / "foreign.tar"
@@ -614,9 +943,12 @@ def test_content_addressed_foreign_json_is_still_rejected(tmp_path):
 @pytest.mark.parametrize(
     "change", ["default", "unknown", "parent", "chain", "config", "order", "id"]
 )
-def test_self_consistent_foreign_v1_metadata_never_extends_archive_inventory(tmp_path, change):
+@pytest.mark.parametrize("epoch_created", ["1970-01-01T00:00:00Z", "1970-01-01T01:00:00+01:00"])
+def test_self_consistent_foreign_v1_metadata_never_extends_archive_inventory(
+    tmp_path, change, epoch_created
+):
     _raw, members, images, metadata = _docker29_oci_fixture(tmp_path, layer_count=2)
-    extended, added = _moby_v1_fixture(members)
+    extended, added = _moby_v1_fixture(members, epoch_created=epoch_created)
     original_name = added[-1]
     body = json.loads(extended.pop(original_name))
     first = json.loads(members["manifest.json"])[0]

@@ -1,0 +1,97 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Progression Proposal",
+    "slug": "rombuilder-authoring-progression-propose"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.authoring.progression.propose",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Update one existing source-bound flag or week-condition progression record as an unapproved draft. Source file, line, digest, command and script target remain server-resolved.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "additionalProperties": false,
+          "properties": {
+            "changeType": {
+              "const": "update",
+              "title": "Changetype",
+              "type": "string"
+            },
+            "title": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "summary": {
+              "$ref": "#/$defs/OptionalText"
+            },
+            "targetId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "updates": {
+              "$ref": "#/$defs/ProgressionUpdates"
+            }
+          },
+          "required": [
+            "changeType",
+            "title",
+            "targetId",
+            "updates"
+          ],
+          "title": "ProgressionAuthoringRequest",
+          "type": "object"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "$defs": {
+        "BoundedText": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "OptionalText": {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "ProgressionUpdates": {
+          "additionalProperties": false,
+          "maxProperties": 1,
+          "minProperties": 1,
+          "properties": {
+            "flag": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "value": {
+              "maximum": 9999,
+              "minimum": 0,
+              "title": "Value",
+              "type": "integer"
+            }
+          },
+          "title": "ProgressionUpdates",
+          "type": "object"
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 20000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

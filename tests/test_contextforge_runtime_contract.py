@@ -192,3 +192,67 @@ def test_verify_runtime_combines_all_proofs(monkeypatch: pytest.MonkeyPatch) -> 
         _contract(),
         _environment() | {"DATABASE_URL": "postgresql://redacted"},
     )
+
+
+def _fail_if_called(*_args, **_kwargs):
+    raise AssertionError("image proof must not run in health mode")
+
+
+def test_health_mode_skips_image_proofs_but_keeps_runtime_drift_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _load_module()
+    monkeypatch.setattr(module, "installed_mcp_version", _fail_if_called)
+    monkeypatch.setattr(module, "load_mcp_symbol", _fail_if_called)
+    monkeypatch.setattr(module, "query_image_alembic_heads", _fail_if_called)
+    monkeypatch.setattr(module, "query_database_revisions", lambda _url: ["12d4a0c7789c"])
+    environment = _environment() | {"DATABASE_URL": "postgresql://redacted"}
+    module.verify_runtime(_contract(), environment, image_proofs=False)
+
+    monkeypatch.setattr(module, "query_database_revisions", lambda _url: ["deadbeef"])
+    with pytest.raises(module.RuntimeContractError, match="database-revision"):
+        module.verify_runtime(_contract(), environment, image_proofs=False)
+
+    drifted = environment | {"MCPGATEWAY_SKIP_MIGRATIONS": "false"}
+    with pytest.raises(module.RuntimeContractError, match="environment:MCPGATEWAY_SKIP_MIGRATIONS"):
+        module.verify_runtime(_contract(), drifted, image_proofs=False)
+
+
+def test_startup_mode_still_runs_every_image_proof(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_module()
+    calls: list[str] = []
+    monkeypatch.setattr(module, "installed_mcp_version", lambda: calls.append("mcp-version") or "1.30.0")
+    monkeypatch.setattr(
+        module,
+        "load_mcp_symbol",
+        lambda _module, _symbol: calls.append("mcp-symbol") or SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        module,
+        "query_image_alembic_heads",
+        lambda: calls.append("alembic-head") or ["12d4a0c7789c"],
+    )
+    monkeypatch.setattr(module, "query_database_revisions", lambda _url: ["12d4a0c7789c"])
+    module.verify_runtime(_contract(), _environment() | {"DATABASE_URL": "postgresql://redacted"})
+    assert calls == ["mcp-version", "mcp-symbol", "alembic-head"]
+
+
+@pytest.mark.parametrize(("flag", "expected"), [("--startup", True), ("--health", False)])
+def test_main_selects_image_proofs_by_mode(
+    flag: str,
+    expected: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _load_module()
+    seen: list[bool] = []
+    monkeypatch.setattr(module, "validate_contract_digest", lambda *_args: None)
+    monkeypatch.setattr(module, "load_contract", lambda _path: _contract())
+    monkeypatch.setattr(
+        module,
+        "verify_runtime",
+        lambda _contract, _environment, *, image_proofs: seen.append(image_proofs),
+    )
+    monkeypatch.setenv("ITWORX_CONTEXTFORGE_CONTRACT_MODE", "strict")
+    monkeypatch.setattr(module.sys, "argv", ["contextforge_runtime_contract.py", flag])
+    assert module.main() == 0
+    assert seen == [expected]

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,33 @@ from .common import (
     request_headers,
 )
 from .mcp_server import add_operational_routes, add_workflow_prompts, run_mcp
+
+_LOG = logging.getLogger(__name__)
+
+
+def _refresh_interval() -> float:
+    try:
+        value = float(os.environ.get("KNOWLEDGE_REFRESH_SECONDS", "600"))
+    except ValueError:
+        return 600.0
+    return value if 60 <= value <= 86_400 else 600.0
+
+
+def start_refresh(index: InMemoryKnowledgeIndex, interval: float) -> threading.Event:
+    """Re-index every registered source periodically so new docs show up without a restart."""
+
+    stop = threading.Event()
+
+    def loop() -> None:
+        while not stop.wait(interval):
+            for source_id in list(index.sources):
+                try:
+                    index.index_source(source_id)
+                except Exception:  # one unreadable source must not stop the others
+                    _LOG.warning("knowledge source refresh failed", exc_info=True)
+
+    threading.Thread(target=loop, name="knowledge-refresh", daemon=True).start()
+    return stop
 
 
 def build_connector() -> tuple[KnowledgeConnector, set[str]]:
@@ -63,6 +93,7 @@ def build_connector() -> tuple[KnowledgeConnector, set[str]]:
         raise ValueError("at least one knowledge source must be registered")
     for source_id in source_ids:
         index.index_source(source_id)
+    start_refresh(index, _refresh_interval())
     return KnowledgeConnector(index), projects
 
 
@@ -86,7 +117,7 @@ def build_server() -> MCPServer[Any]:
         return connector_context(request_headers(context), projects, signing_key=signing_key)
 
     @server.tool(name="knowledge.document.search", structured_output=True)
-    async def document_search(
+    def document_search(
         query: str,
         context: Context[Any, Any],
         sourceTypes: list[str] | None = None,
@@ -102,11 +133,16 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="knowledge.document.get", structured_output=True)
-    async def document_get(uri: str, context: Context[Any, Any]) -> dict[str, Any]:
-        return connector.document_get(current(context), uri)
+    def document_get(
+        uri: str,
+        context: Context[Any, Any],
+        offset: int = 0,
+        maxBytes: int = 200_000,
+    ) -> dict[str, Any]:
+        return connector.document_get(current(context), uri, offset=offset, max_bytes=maxBytes)
 
     @server.tool(name="knowledge.source.list", structured_output=True)
-    async def source_list(
+    def source_list(
         context: Context[Any, Any],
         sourceType: str | None = None,
         limit: int = 25,
@@ -120,17 +156,17 @@ def build_server() -> MCPServer[Any]:
         )
 
     @server.tool(name="knowledge.index.status", structured_output=True)
-    async def index_status(context: Context[Any, Any]) -> dict[str, Any]:
+    def index_status(context: Context[Any, Any]) -> dict[str, Any]:
         return connector.index_status(current(context))
 
     @server.tool(name="knowledge.adr.list", structured_output=True)
-    async def adr_list(
+    def adr_list(
         context: Context[Any, Any], limit: int = 25, cursor: str | None = None
     ) -> dict[str, Any]:
         return connector.adr_list(current(context), page=PageRequest(limit=limit, cursor=cursor))
 
     @server.tool(name="knowledge.project.summary", structured_output=True)
-    async def project_summary(context: Context[Any, Any]) -> dict[str, Any]:
+    def project_summary(context: Context[Any, Any]) -> dict[str, Any]:
         return connector.project_summary(current(context))
 
     return server

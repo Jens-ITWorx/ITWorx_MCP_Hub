@@ -1,6 +1,14 @@
 name: itworx-mcp-hub
 
 services:
+  control-api:
+    environment:
+      APP_ENV: development
+    depends_on:
+      connector-rombuilder: {condition: service_healthy, required: false}
+  worker:
+    environment:
+      APP_ENV: development
   postgres:
     volumes: [postgres-data-dev:/var/lib/postgresql/data]
   contextforge:
@@ -12,6 +20,40 @@ services:
       MCPGATEWAY_ADMIN_API_ENABLED: "false"
   inspector:
     profiles: [inspector]
+  connector-rombuilder:
+    profiles: [rombuilder]
+    build:
+      context: ../..
+      dockerfile: infrastructure/images/python-service/Dockerfile
+      args: {SERVICE_NAME: connector-rombuilder}
+    image: local/itworx-mcp-hub-connector-rombuilder:dev
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    environment:
+      ROMBUILDER_ENDPOINT: "${ROMBUILDER_ENDPOINT:-https://rombuilder.dev.invalid}"
+      ROMBUILDER_SERVICE_TOKEN_FILE: /run/secrets/rombuilder_mcp_service_token
+      CONNECTOR_IDENTITY_KEY_FILE: /run/secrets/connector_identity_signing_key
+      MCP_CLIENT_BINDINGS_JSON: '${MCP_CLIENT_BINDINGS_JSON:-[]}'
+      REQUIRED_SECRET_FILES: /run/secrets/rombuilder_mcp_service_token,/run/secrets/connector_identity_signing_key
+      SECRET_EXPECTED_UID: "${PUID:-10001}"
+      SECRET_EXPECTED_GID: "${PGID:-10001}"
+    secrets: [rombuilder_mcp_service_token, connector_identity_signing_key]
+    depends_on: {contextforge: {condition: service_healthy}}
+    networks: [hub-connectors, hub-observe, hub-egress]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 18
+      start_period: 10s
 
 volumes:
   postgres-data-dev: {name: itworx-mcp-hub-postgres-dev}
+
+secrets:
+  rombuilder_mcp_service_token:
+    file: "${SECRETS_DIR:?Set a secret directory outside Git}/rombuilder_mcp_service_token"

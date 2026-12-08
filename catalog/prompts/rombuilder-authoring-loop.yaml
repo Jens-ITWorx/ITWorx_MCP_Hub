@@ -1,0 +1,75 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "PromptManifest",
+  "metadata": {
+    "name": "ROMbuilder Authoring Loop",
+    "slug": "rombuilder-authoring-loop"
+  },
+  "spec": {
+    "promptName": "rombuilder-authoring-loop",
+    "description": "Safely drive ROMbuilder from discovery through draft proposal, explicit review, Chimera build preflight, managed build and candidate/playtest verification.",
+    "argumentsSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "goal": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 2000
+        },
+        "domain": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "maps",
+            "objects",
+            "warps",
+            "trainers",
+            "pokemon",
+            "items",
+            "encounters",
+            "progression",
+            null
+          ]
+        }
+      },
+      "required": [
+        "goal"
+      ]
+    },
+    "requiredScopes": [
+      "project:{project}:read",
+      "project:{project}:write"
+    ],
+    "allowedToolPatterns": [
+      "rombuilder.status.get",
+      "rombuilder.authoring.search",
+      "rombuilder.draft.plan",
+      "rombuilder.draft.list",
+      "rombuilder.draft.propose",
+      "rombuilder.authoring.object.propose",
+      "rombuilder.authoring.warp.propose",
+      "rombuilder.authoring.trainer.propose",
+      "rombuilder.authoring.encounter.propose",
+      "rombuilder.authoring.progression.propose",
+      "rombuilder.draft.review",
+      "rombuilder.draft.revise",
+      "rombuilder.draft.discard",
+      "rombuilder.build.status",
+      "rombuilder.chimera.build.preflight",
+      "rombuilder.chimera.build.start",
+      "rombuilder.build.cancel",
+      "rombuilder.candidate.get",
+      "rombuilder.playtest.status",
+      "project.status.get"
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "text": "Work toward the requested ROM authoring goal using only governed ROMbuilder tools. Start with rombuilder.status.get and bounded rombuilder.authoring.search; never invent target IDs, source files or build commands. Prefer the typed object/warp/trainer/encounter/progression proposal tools. Generic draft.propose accepts only object, warp, trainer and encounter records matching their registered recursive schemas. Proposals remain unapproved drafts. Before approval, call rombuilder.draft.list and/or rombuilder.draft.plan and show the user what will change. When correction or removal is requested, use rombuilder.draft.revise or rombuilder.draft.discard only with the exact fresh reviewDigest. Call rombuilder.draft.review with the exact reviewDigest only after explicit user approval; if the digest is stale, fetch again rather than overriding it. Before building, call rombuilder.chimera.build.preflight. Do not start a build while blockers or unapproved drafts remain. Start builds only with rombuilder.chimera.build.start and a stable idempotency key; never request or synthesize shell commands, source roots or original-source writes. Follow builds with rombuilder.build.status; use rombuilder.build.cancel only when the user asks or a clear operational reason requires cancellation. After success, verify rombuilder.candidate.get and rombuilder.playtest.status. A successful compile is not proof that the whole campaign is playable. Never use arbitrary shell, filesystem, generic HTTP proxy, direct original-source apply or ungoverned ROM writes."
+      }
+    ]
+  }
+}

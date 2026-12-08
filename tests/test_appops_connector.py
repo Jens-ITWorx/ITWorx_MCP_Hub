@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import uuid4
 
+import httpx
 import pytest
 import yaml
+from starlette.testclient import TestClient
 
+from services.runtime import connector_appops
+from services.runtime.common import identity_assertion
 from services.runtime.connector_appops import (
     PUBLIC_TO_UPSTREAM,
     UPSTREAM_TO_PUBLIC,
@@ -47,6 +52,16 @@ def test_every_public_appops_tool_has_governance_metadata() -> None:
             if isinstance(name, str):
                 canonical_names.add(name)
     assert set(PUBLIC_TO_UPSTREAM) <= canonical_names
+
+
+def test_operation_request_is_governed_as_a_mutation_with_a_bounded_public_budget() -> None:
+    spec = yaml.safe_load(
+        (ROOT / "catalog/tools/server-operation-request.yaml").read_text(encoding="utf-8")
+    )["spec"]
+    assert spec["riskClass"] == "R3"
+    assert spec["readOnly"] is False
+    assert spec["limits"]["timeoutMs"] == 30000
+    assert spec["requiredScopes"] == ["project:{project}:write"]
 
 
 def test_appops_self_upgrade_manifests_are_fixed_target_and_fingerprint_bound() -> None:
@@ -227,3 +242,103 @@ def test_appops_endpoint_accepts_private_http_or_https_origins(endpoint: str) ->
 def test_appops_endpoint_rejects_unsafe_targets(endpoint: str) -> None:
     with pytest.raises(ValueError):
         _validate_endpoint(endpoint)
+
+
+@pytest.mark.parametrize("transport_timeout", [False, True])
+@pytest.mark.parametrize(
+    ("project", "environment", "action", "target", "expected_read_timeout"),
+    [
+        ("server-ops", "prod", "runner.fleet.specialize", "tower/runner-fleet-specialized", 360),
+        ("server-ops", "dev", "runner.fleet.specialize", "tower/runner-fleet-specialized", 60),
+        ("other", "prod", "runner.fleet.specialize", "tower/runner-fleet-specialized", 60),
+        ("server-ops", "prod", "runner.fleet.upgrade_v2", "tower/runner-fleet-specialized", 60),
+        ("server-ops", "prod", "runner.fleet.specialize", "tower/other", 60),
+    ],
+)
+def test_specialization_transport_preserves_finite_refusal_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    project: str,
+    environment: str,
+    action: str,
+    target: str,
+    expected_read_timeout: int,
+    transport_timeout: bool,
+) -> None:
+    signing_key = b"test-connector-signing-key-32-bytes"
+    requests: list[httpx.Request] = []
+    real_client = httpx.AsyncClient
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if transport_timeout:
+            raise httpx.ReadTimeout("private-token-canary", request=request)
+        return httpx.Response(409, json={"reason": "runner_fleet_specialization_probe_busy"})
+
+    monkeypatch.setattr(
+        connector_appops,
+        "_settings",
+        lambda: (
+            "https://appops.invalid",
+            "test-service-token",
+            {"server-ops", "other"},
+            signing_key,
+        ),
+    )
+    monkeypatch.setattr(
+        connector_appops.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs),
+    )
+    client_id = str(uuid4())
+    headers = {
+        "x-itworx-project": project,
+        "x-itworx-environment": environment,
+        "x-itworx-client-id": client_id,
+        "x-itworx-identity-assertion": identity_assertion(
+            signing_key,
+            project=project,
+            environment=environment,
+            client_id=client_id,
+            trace_id="",
+        ),
+    }
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "server.operation.request",
+            "arguments": {
+                "action": action,
+                "target": target,
+                "reason": "qualified migration",
+                "idempotencyKey": "specialization-test-key",
+            },
+        },
+    }
+    with TestClient(connector_appops.build_application()) as client:
+        denied = client.post("/mcp/", json=payload)
+        assert denied.status_code == 403
+        assert requests == []
+        forged = client.post(
+            "/mcp/", headers={**headers, "x-itworx-identity-assertion": "0" * 64}, json=payload
+        )
+        assert forged.status_code == 403
+        assert requests == []
+        response = client.post("/mcp/", headers=headers, json=payload)
+    if transport_timeout:
+        assert response.status_code == 502
+        assert response.json() == {"error": "APPOPS_UNAVAILABLE"}
+        assert "private-token-canary" not in response.text
+    else:
+        assert response.status_code == 409
+        assert response.json() == {"reason": "runner_fleet_specialization_probe_busy"}
+    assert len(requests) == 1
+    assert requests[0].url.host == "appops.invalid"
+    assert requests[0].headers["authorization"] == "Bearer test-service-token"
+    assert "x-itworx-identity-assertion" not in requests[0].headers
+    timeout = requests[0].extensions["timeout"]
+    assert timeout["read"] == expected_read_timeout
+    assert timeout["connect"] == 5
+    assert timeout["write"] == (5 if expected_read_timeout == 360 else 60)
+    assert timeout["pool"] == (5 if expected_read_timeout == 360 else 60)

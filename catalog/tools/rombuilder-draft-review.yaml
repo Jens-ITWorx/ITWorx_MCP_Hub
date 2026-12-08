@@ -1,0 +1,52 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Draft Review",
+    "slug": "rombuilder-draft-review"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.draft.review",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Explicitly approve or revoke approval for one exact reviewed ROMbuilder draft revision. The expected digest must come from a fresh draft read.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "expected_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "approve": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "draft_id",
+        "expected_digest",
+        "approve"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 20000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

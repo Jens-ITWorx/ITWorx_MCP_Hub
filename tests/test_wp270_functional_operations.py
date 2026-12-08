@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from scripts.write_backup_status import publish
+from scripts.write_backup_status import ACCEPTANCE_SCHEMA, publish
 from services.control_api.auth.models import AuthenticatedPrincipal, ManagementRole, PrincipalKind
 from services.control_api.persistence import Base, create_engine_from_url, session_factory
 from services.control_api.persistence.models import AuditEventRow
@@ -34,7 +35,30 @@ def test_backup_status_is_healthy_only_after_fresh_restore_verified_projection(
     artifact = tmp_path / "hub.sql"
     artifact.write_bytes(b"bounded backup fixture")
     status = tmp_path / "status.json"
-    document = publish(status, [artifact], restore_verified=True)
+    proof = tmp_path / "proof.json"
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    artifact = artifact.rename(tmp_path / "itworx_mcp_hub.dump")
+    second = tmp_path / "contextforge.dump"
+    second.write_bytes(b"second bounded backup fixture")
+    proof.write_text(
+        json.dumps(
+            {
+                "schema": ACCEPTANCE_SCHEMA,
+                "status": "pass",
+                "startedAt": datetime.now(UTC).isoformat(),
+                "isolation": {"network": "none", "productionVolumesMounted": False},
+                "dumps": {
+                    "itworx_mcp_hub": {"sha256": digest},
+                    "contextforge": {"sha256": hashlib.sha256(second.read_bytes()).hexdigest()},
+                },
+                "restoreExitCodes": {"itworx_mcp_hub": 0, "contextforge": 0},
+                "restart": {"fingerprintUnchanged": True},
+                "containerRemoved": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    document = publish(status, [artifact, second], restore_verified=True, restore_proof=proof)
 
     result = read_backup_status(
         status, now=datetime.fromisoformat(str(document["completedAt"])) + timedelta(minutes=1)
@@ -45,7 +69,7 @@ def test_backup_status_is_healthy_only_after_fresh_restore_verified_projection(
         "lastSuccessfulAt": document["completedAt"],
         "detail": "Latest backup and isolated restore verification succeeded.",
         "restoreVerified": True,
-        "artifactCount": 1,
+        "artifactCount": 2,
     }
     if os.name != "nt":
         assert status.stat().st_mode & 0o777 == 0o600
@@ -90,7 +114,7 @@ def test_backup_publisher_rejects_empty_and_symlinked_artifacts(tmp_path: Path) 
     empty = tmp_path / "empty.sql"
     empty.touch()
     try:
-        publish(tmp_path / "status.json", [empty], restore_verified=True)
+        publish(tmp_path / "status.json", [empty], restore_verified=False)
     except ValueError as exc:
         assert "must not be empty" in str(exc)
     else:
@@ -104,7 +128,7 @@ def test_backup_publisher_rejects_empty_and_symlinked_artifacts(tmp_path: Path) 
     except OSError:
         return
     try:
-        publish(tmp_path / "status.json", [link], restore_verified=True)
+        publish(tmp_path / "status.json", [link], restore_verified=False)
     except ValueError as exc:
         assert "regular file" in str(exc)
     else:

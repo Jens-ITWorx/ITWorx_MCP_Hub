@@ -1,6 +1,6 @@
 [project]
 name = "itworx-mcp-hub"
-version = "0.1.0"
+version = "1.0.0"
 description = "Self-hosted governed MCP integration platform for ITWorx projects."
 requires-python = ">=3.13,<3.14"
 dependencies = [
@@ -8,14 +8,14 @@ dependencies = [
   "fastapi==0.135.4",
   "httpx==0.28.1",
   "jsonschema==4.26.0",
-  "mcp==2.0.0",
+  "mcp==2.2.0",
   "pyyaml==6.0.2",
   "psycopg[binary]==3.2.10",
   "pydantic==2.12.0",
   "pyjwt[crypto]==2.15.0",
   "sqlalchemy==2.0.42",
   "dulwich==1.2.13",
-  "pypdf==6.19.0",
+  "pypdf==6.21.4",
   "httpcore==1.0.9",
   "defusedxml==0.7.1",
 ]

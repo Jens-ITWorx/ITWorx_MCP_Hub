@@ -29,9 +29,12 @@ x-third-party: &third-party
 services:
   postgres:
     <<: *third-party
-    image: gitea.example.com/jens/itworx-mcp-hub/postgres:3237e4d8aec312d63d13b4e80664422a7520b5f9-security-run-23280-attempt-1@sha256:4e471418b9cf0805ed3c5cce716fb13ac96aa1fcabb6751fd4386b1db679e176
+    image: gitea.example.com/jens/itworx-mcp-hub/postgres:6867c64eab39c770d31266ffd92f225bd313ce74-controller-build-7136d67e-80e0-42fb-a7d4-17214cec2186@sha256:d83c999b18a6ee328969b1c76aecea724dbfbde1718ecce6d5f1b8dd1d527fc2
     entrypoint: ["sh", "/opt/itworx/postgres-entrypoint.sh"]
     command: ["postgres"]
+    # 30-day peak ~650 MiB; bounded so a runaway query cannot starve the host.
+    mem_limit: 1536m
+    memswap_limit: 1536m
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
@@ -53,8 +56,9 @@ services:
 
   redis:
     <<: *third-party
-    image: gitea.example.com/jens/itworx-mcp-hub/redis:wp400-remediation-20261002-4e18f61c@sha256:7d826b44f245ad32e8fe4bf40d42eae95855c3942c5f2e42784ee8fd3f9547a2
+    image: redis:8.10.2-alpine3.23@sha256:16b124a2d3eacd620d917ead6fd26cbf1f1d7117fa94122398971931cfe2d403
     entrypoint: ["sh", "/opt/itworx/redis-entrypoint.sh"]
+    mem_limit: 2g
     environment:
       REDIS_AUTH_ENABLED: "${REDIS_AUTH_ENABLED:-false}"
       SECRET_EXPECTED_UID: "${PUID:-1000}"
@@ -124,6 +128,7 @@ services:
     build: {context: ../.., dockerfile: infrastructure/images/python-service/Dockerfile, args: {SERVICE_NAME: control-api}}
     image: local/itworx-mcp-hub-control:dev
     environment:
+      APP_ENV: production
       HUB_OIDC_ISSUER: "${HUB_OIDC_ISSUER:-https://auth.dev.invalid/application/o/itworx/}"
       HUB_OIDC_AUDIENCE: "${HUB_OIDC_AUDIENCE:-itworx-mcp-hub}"
       HUB_OIDC_CLIENT_ID: "${HUB_OIDC_CLIENT_ID:-itworx-mcp-hub-dev}"
@@ -140,16 +145,23 @@ services:
       HUB_DATABASE_USER: itworx_mcp_hub
       HUB_CATALOG_ROOT: /opt/hub/catalog
       INGESTION_CONNECTOR_ENABLED: "${INGESTION_CONNECTOR_ENABLED:-false}"
+      ROMBUILDER_CONNECTOR_ENABLED: "${ROMBUILDER_CONNECTOR_ENABLED:-false}"
+      MCP_CLIENT_BINDINGS_JSON: '${MCP_CLIENT_BINDINGS_JSON:-[]}'
       HUB_PUBLIC_MCP_URL: "${HUB_PUBLIC_MCP_URL:-https://mcp.example.com}"
-      HUB_BACKUP_STATUS_FILE: /var/lib/itworx/backup-status.json
+      HUB_BACKUP_STATUS_FILE: /var/lib/itworx/backup-status/backup-status.json
+      HUB_RELEASE_RECORD_FILE: /var/lib/itworx/release-evidence/release-record.json
       HUB_BACKUP_STALE_AFTER_HOURS: "${HUB_BACKUP_STALE_AFTER_HOURS:-26}"
+      # 0 keeps the overdue signal off; set above the scheduled cadence once it runs.
+      HUB_BACKUP_OVERDUE_AFTER_HOURS: "${HUB_BACKUP_OVERDUE_AFTER_HOURS:-0}"
       CONNECTOR_IDENTITY_KEY_FILE: /run/secrets/connector_identity_signing_key
       REQUIRED_SECRET_FILES: /run/secrets/authentik_oidc_client_secret,/run/secrets/hub_session_signing_key,/run/secrets/contextforge_api_token,/run/secrets/hub_database_password,/run/secrets/connector_identity_signing_key
       SECRET_EXPECTED_UID: "${PUID:-10001}"
       SECRET_EXPECTED_GID: "${PGID:-10001}"
     secrets: [authentik_oidc_client_secret, hub_session_signing_key, contextforge_api_token, hub_database_password, connector_identity_signing_key]
     volumes:
-      - "${BACKUP_STATUS_FILE_HOST:-../../examples/backup-status.json}:/var/lib/itworx/backup-status.json:ro"
+      # A directory bind, so an atomic replacement of backup-status.json stays visible.
+      - "${BACKUP_STATUS_DIR_HOST:-../../examples/backup-status}:/var/lib/itworx/backup-status:ro"
+      - "${RELEASE_RECORD_DIR_HOST:-../../examples/release-evidence}:/var/lib/itworx/release-evidence:ro"
       - "../../catalog:/opt/hub/catalog:ro"
     depends_on:
       postgres: {condition: service_healthy}
@@ -163,6 +175,7 @@ services:
     build: {context: ../.., dockerfile: infrastructure/images/python-service/Dockerfile, args: {SERVICE_NAME: worker}}
     image: local/itworx-mcp-hub-worker:dev
     environment:
+      APP_ENV: production
       HUB_OIDC_ISSUER: "${HUB_OIDC_ISSUER:-https://auth.dev.invalid/application/o/itworx/}"
       HUB_CONTEXTFORGE_URL: "${HUB_CONTEXTFORGE_URL:-http://contextforge-control:4444}"
       HUB_CONTEXTFORGE_TOKEN_FILE: /run/secrets/contextforge_api_token
@@ -173,6 +186,7 @@ services:
       HUB_DATABASE_USER: itworx_mcp_hub
       HUB_CATALOG_ROOT: /opt/hub/catalog
       INGESTION_CONNECTOR_ENABLED: "${INGESTION_CONNECTOR_ENABLED:-false}"
+      ROMBUILDER_CONNECTOR_ENABLED: "${ROMBUILDER_CONNECTOR_ENABLED:-false}"
       MCP_CLIENT_BINDINGS_JSON: '${MCP_CLIENT_BINDINGS_JSON:-[]}'
       REQUIRED_SECRET_FILES: /run/secrets/hub_database_password,/run/secrets/contextforge_api_token
       SECRET_EXPECTED_UID: "${PUID:-10001}"
@@ -319,7 +333,7 @@ services:
   ingestion-clamd:
     <<: *third-party
     profiles: [knowledge-intake]
-    image: gitea.example.com/jens/itworx-mcp-hub/ingestion-clamd:3237e4d8aec312d63d13b4e80664422a7520b5f9-security-run-23280-attempt-1@sha256:eeca204bb48b30e78cf103bff00a33babb45e7c289747d7469396551803a8d23
+    image: gitea.example.com/jens/itworx-mcp-hub/ingestion-clamd:6867c64eab39c770d31266ffd92f225bd313ce74-controller-build-7136d67e-80e0-42fb-a7d4-17214cec2186@sha256:c04bbc98f8e7d46ab1ee8257024470342c80638514a4a6167fd8bf6ee7cd9649
     cap_drop: ["ALL"]
     # /init must chown its signature volume, prepare log files, and drop to clamav.
     cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"]
@@ -338,6 +352,8 @@ services:
       GITEA_ENDPOINT: "${GITEA_ENDPOINT:-https://gitea.dev.invalid}"
       GITEA_TOKEN_FILE: /run/secrets/gitea_mcp_token
       GITEA_ENABLE_PR_WRITES: "${GITEA_ENABLE_PR_WRITES:-false}"
+      GITEA_MERGE_VALIDATION_POLICIES_JSON: '${GITEA_MERGE_VALIDATION_POLICIES_JSON:-[]}'
+      APPOPS_HEAVY_JOB_SLOT_URL: '${APPOPS_HEAVY_JOB_SLOT_URL:-}'
       GITEA_WRITE_TOKEN_FILE: /run/secrets/gitea_mcp_write_token
       GITEA_WRITE_OWNER: '${GITEA_WRITE_OWNER:-}'
       GITEA_REPOSITORIES_JSON: '${GITEA_REPOSITORIES_JSON:-[{"project":"dev","owner":"dev","name":"dev"}]}'

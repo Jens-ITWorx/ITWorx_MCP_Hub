@@ -200,15 +200,31 @@ def validate_database_revision(contract: Mapping[str, Any], revisions: Iterable[
         _fail("database-revision")
 
 
-def verify_runtime(contract: Mapping[str, Any], environment: Mapping[str, str]) -> None:
+def verify_runtime(
+    contract: Mapping[str, Any],
+    environment: Mapping[str, str],
+    *,
+    image_proofs: bool = True,
+) -> None:
+    """Verify the runtime contract.
+
+    ``image_proofs`` covers what is fixed inside the immutable image: the MCP SDK
+    version, the required SDK symbol and the image's Alembic head. ``--startup``
+    proves them before the gateway starts; a running container cannot change
+    them. ``--health`` runs every 30 s, where importing the SDK and spawning
+    ``alembic heads`` cost about 4 CPU-seconds per check, so it re-proves only
+    what can drift at runtime: contract digest and shape, environment and the
+    database revision.
+    """
     validate_contract_shape(contract)
     validate_environment(contract, environment)
-    validate_mcp_runtime(
-        contract,
-        version_getter=lambda _name: installed_mcp_version(),
-        symbol_loader=load_mcp_symbol,
-    )
-    validate_alembic_head(contract, query_image_alembic_heads())
+    if image_proofs:
+        validate_mcp_runtime(
+            contract,
+            version_getter=lambda _name: installed_mcp_version(),
+            symbol_loader=load_mcp_symbol,
+        )
+        validate_alembic_head(contract, query_image_alembic_heads())
     validate_database_revision(
         contract,
         query_database_revisions(resolve_database_url(environment)),
@@ -234,7 +250,7 @@ def main() -> int:
     try:
         validate_contract_digest(args.contract, os.environ)
         contract = load_contract(args.contract)
-        verify_runtime(contract, os.environ)
+        verify_runtime(contract, os.environ, image_proofs=args.startup)
     except RuntimeContractError as exc:
         print(f"ContextForge runtime contract FAILED [{exc}]", file=sys.stderr, flush=True)
         return 78

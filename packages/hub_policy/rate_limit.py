@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections import defaultdict, deque
+from collections import deque
 from threading import Lock
 from uuid import UUID
 
@@ -21,15 +21,25 @@ class SlidingWindowRateLimiter:
         self.limit = limit
         self.window_seconds = window_seconds
         self.clock = clock
-        self._entries: dict[tuple[str, str, str], deque[float]] = defaultdict(deque)
+        self._entries: dict[tuple[str, str, str], deque[float]] = {}
+        self._next_sweep = 0.0
         self._lock = Lock()
 
     def allow(self, *, client_id: UUID | str, project: str, tool: str) -> bool:
         key = (str(client_id), project, tool)
         now = self.clock()  # type: ignore[operator]
+        horizon = now - self.window_seconds
         with self._lock:
-            bucket = self._entries[key]
-            while bucket and bucket[0] <= now - self.window_seconds:
+            if now >= self._next_sweep:
+                # Drop buckets whose newest entry has left the window. Without this
+                # every key ever seen (the tool part is caller-influenced) stays forever.
+                self._next_sweep = now + self.window_seconds
+                for stale in [k for k, b in self._entries.items() if not b or b[-1] <= horizon]:
+                    del self._entries[stale]
+            bucket = self._entries.get(key)
+            if bucket is None:
+                bucket = self._entries[key] = deque()
+            while bucket and bucket[0] <= horizon:
                 bucket.popleft()
             if len(bucket) >= self.limit:
                 return False

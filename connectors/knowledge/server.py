@@ -17,6 +17,7 @@ from packages.connector_kit import (
     encode_cursor,
 )
 from packages.connector_kit.knowledge import DocumentNotFound
+from packages.connector_kit.text_window import MAX_WINDOW_BYTES, utf8_window
 from packages.hub_policy import Governance, governed_tool
 
 
@@ -96,16 +97,17 @@ class KnowledgeConnector:
 
     @governed_tool("knowledge.document.get")
     def document_get(
-        self, context: ConnectorContext, uri: str, *, max_bytes: int = 200_000
+        self,
+        context: ConnectorContext,
+        uri: str,
+        *,
+        max_bytes: int = MAX_WINDOW_BYTES,
+        offset: int = 0,
     ) -> dict[str, Any]:
-        if not 1 <= max_bytes <= 262_144:
-            raise ValueError("max_bytes is outside the connector output budget")
         document = self.index.get_document(context.project_id, uri)
         encoded = document.content.encode("utf-8")
-        truncated = len(encoded) > max_bytes
-        content = (
-            encoded[:max_bytes].decode("utf-8", errors="ignore") if truncated else document.content
-        )
+        content, next_offset = utf8_window(encoded, offset, max_bytes)
+        truncated = next_offset is not None
         data = {
             "uri": document.uri,
             "title": document.title,
@@ -119,6 +121,9 @@ class KnowledgeConnector:
             "contentHash": document.content_hash,
             "modifiedAt": document.modified_at.isoformat(),
             "truncated": truncated,
+            "offset": offset,
+            "nextOffset": next_offset,
+            "totalBytes": len(encoded),
         }
         return self._envelope(context, data, truncated=truncated)
 

@@ -28,12 +28,18 @@ UV_VERSION = "0.12.10"
 LOCK_TIMESTAMP = "2026-10-02T00:00:00Z"
 GLOBAL_LOCK_CUTOFF = "2026-09-22T00:00:00Z"
 EXTRAS = ("redis", "postgres", "observability", "granian", "plugins", "llmchat")
-SECURITY_LOCK_CUTOFF = "2026-10-14T00:00:00Z"
+SECURITY_LOCK_CUTOFF = "2026-11-06T00:00:00Z"
 SECURITY_CONSTRAINTS = (
     "anyio==4.14.2",
     "cryptography==50.0.0",
     "langgraph-sdk==0.4.4",
     "langgraph==1.2.3",
+    "certifi==2026.10.19",
+    "brotli==1.2.1",
+    "filelock==4.2.1",
+    "dnspython==2.9.2",
+    "msgpack==1.2.4",
+    "oauthlib==4.0.1",
 )
 CONSTRAINTS = ("mcp==1.30.0", "PyJWT==2.15.0", "urllib3==2.8.0", *SECURITY_CONSTRAINTS)
 BUILD_TOOLS = ("pip==26.2.1", "setuptools==82.0.1", "wheel==0.46.2")
@@ -449,6 +455,16 @@ def transform_containerfile(containerfile: bytes, expected_hash: str | None = No
     if sha256_hex(containerfile) != (expected_hash or SOURCE_HASHES["Containerfile"]):
         raise CandidateRecipeError("pinned upstream Containerfile hash mismatch")
     text = freeze_os_layers(containerfile.decode("utf-8"))
+    frontend_copy = "COPY --chown=10001:10001 package.json package-lock.json ./\n"
+    if text.count(frontend_copy) != 1:
+        raise CandidateRecipeError("upstream frontend package-copy anchor count changed")
+    # The Node parent runs npm ci as UID1001 before upstream switches to10001.
+    # Private source checkout mode0600 must not make these public inputs unreadable.
+    text = text.replace(
+        frontend_copy,
+        "COPY --chown=10001:10001 --chmod=0644 package.json package-lock.json ./\n",
+        1,
+    )
     if text.count(LOCK_COPY_ANCHOR) != 1:
         raise CandidateRecipeError("upstream dependency-copy anchor count changed")
     text = text.replace(

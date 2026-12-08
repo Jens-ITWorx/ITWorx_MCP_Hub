@@ -145,6 +145,94 @@ def _ready_probe(_: str) -> dict[str, Any]:
     return {"reachable": True, "status": "ready", "detail": "Direct connector readiness verified."}
 
 
+@pytest.mark.parametrize("role", list(ROLE_GROUPS))
+def test_platform_operations_permissions_and_csrf(
+    role_sessions: dict[ManagementRole, RoleSession],
+    role: ManagementRole,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls = []
+
+    def observed(*_: Any) -> dict[str, Any]:
+        calls.append(True)
+        return {"status": "unknown", "project": "server-ops", "environment": "prod"}
+
+    monkeypatch.setattr(control_api, "appops_readiness", observed)
+    monkeypatch.setenv("HUB_RELEASE_RECORD_FILE", str(tmp_path / "missing.json"))
+    session = role_sessions[role]
+    assert session.get("/api/operations/release-progress").status_code == 200
+    assert session.client.post("/api/operations/appops-readiness", json={}).status_code == 403
+    response = session.post("/api/operations/appops-readiness", json={})
+    expected = 403 if role is ManagementRole.VIEWER else 200
+    assert response.status_code == expected
+    assert len(calls) == (0 if expected == 403 else 1)
+
+
+def test_platform_operations_require_a_session(
+    role_sessions: dict[ManagementRole, RoleSession],
+) -> None:
+    with TestClient(role_sessions[ManagementRole.VIEWER].app) as anonymous:
+        assert anonymous.get("/api/operations/release-progress").status_code == 401
+        assert anonymous.post("/api/operations/appops-readiness", json={}).status_code in {401, 403}
+
+
+@pytest.mark.parametrize("role", list(ROLE_GROUPS))
+def test_project_catalog_routes_bind_scope_hash_role_and_csrf(
+    role_sessions: dict[ManagementRole, RoleSession],
+    role: ManagementRole,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    previews: list[str] = []
+    applies: list[tuple[str, str]] = []
+
+    def preview(_client: Any, _sessions: Any, _root: Path, project: str) -> dict[str, Any]:
+        previews.append(project)
+        return {"valid": True, "scope": "project", "planHash": "a" * 64}
+
+    def apply(
+        _client: Any, _sessions: Any, _root: Path, project: str, plan_hash: str
+    ) -> dict[str, Any]:
+        applies.append((project, plan_hash))
+        return {"accepted": True, "message": "Verified"}
+
+    monkeypatch.setattr(control_api, "preview_project", preview)
+    monkeypatch.setattr(control_api, "apply_project", apply)
+    session = role_sessions[role]
+    path = "/api/catalog/projects/server-ops"
+    assert session.client.post(f"{path}/preview", json={}).status_code == 403
+    response = session.post(f"{path}/preview", json={})
+    assert response.status_code == 200
+    assert previews == ["server-ops"]
+    assert session.client.post(f"{path}/apply", json={"planHash": "a" * 64}).status_code == 403
+    result = session.post(f"{path}/apply", json={"planHash": "a" * 64})
+    assert result.status_code == (200 if role is ManagementRole.ADMIN else 403)
+    assert applies == ([("server-ops", "a" * 64)] if role is ManagementRole.ADMIN else [])
+    if role is ManagementRole.ADMIN:
+        assert session.post(f"{path}/apply", json={"planHash": "bad"}).status_code == 422
+        assert (
+            session.post(
+                f"{path}/apply", json={"planHash": "a" * 64, "project": "other"}
+            ).status_code
+            == 422
+        )
+        assert len(applies) == 1
+
+
+def test_global_catalog_contention_is_a_safe_conflict(
+    role_sessions: dict[ManagementRole, RoleSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def busy(*_: Any) -> None:
+        raise control_api.ReconcileLockError("SECRET_CANARY")
+
+    monkeypatch.setattr(control_api, "reconcile_runtime_state", busy)
+    response = role_sessions[ManagementRole.ADMIN].post(
+        "/api/catalog/apply", json={"project": "server-ops"}
+    )
+    assert response.status_code == 409
+    assert "SECRET_CANARY" not in response.text
+
+
 def test_project_workspace_returns_registered_server_and_source_metadata(
     role_sessions: dict[ManagementRole, RoleSession],
 ) -> None:

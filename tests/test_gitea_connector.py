@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
 from uuid import UUID, uuid4
 
@@ -851,6 +851,37 @@ class GiteaConnectorTests(unittest.TestCase):
         finally:
             connector_instance.client.close()
 
+    def test_changeset_apply_rejects_oversized_checkout_before_cloning(self) -> None:
+        connector_instance, _ = connector()
+        workspace = Mock()
+        connector_instance.changeset_workspace = workspace
+        oversized = {
+            "tree": [{"path": "big.bin", "type": "blob", "size": 300 * 1024 * 1024}],
+            "truncated": False,
+        }
+        operations = [
+            {
+                "kind": "patch",
+                "path": "README.md",
+                "expectedSha": "d" * 40,
+                "patch": (
+                    "--- a/README.md\n+++ b/README.md\n"
+                    "@@ -1,3 +1,3 @@\n # ITWorx MCP Hub\n \n-This is a safe fixture.\n"
+                    "+This is an improved fixture.\n"
+                ),
+            }
+        ]
+        try:
+            with patch.object(connector_instance.client, "git_tree", return_value=oversized):
+                with self.assertRaises(GiteaError) as raised:
+                    connector_instance.changeset_apply(
+                        context(), "hub-repository", "automation/workflows", "Big", operations
+                    )
+            self.assertEqual(raised.exception.code, "GITEA_CHANGESET_TOO_LARGE")
+            workspace.apply.assert_not_called()
+        finally:
+            connector_instance.client.close()
+
     def test_unified_patch_rejects_stale_context_and_operation_budgets(self) -> None:
         original = "one\ntwo\n"
         patch_text = "@@ -1,2 +1,2 @@\n one\n-two\n+three\n"
@@ -1075,7 +1106,7 @@ class GiteaConnectorTests(unittest.TestCase):
             repository_create = next(
                 tool for tool in write_tools if tool.canonical_name == "gitea.repository.create"
             )
-            self.assertEqual(repository_create.version, "1.8.0")
+            self.assertEqual(repository_create.version, "1.9.0")
             self.assertEqual(
                 schemas["gitea.repository.create"]["required"],
                 ["name", "description", "private", "autoInit", "defaultBranch"],
@@ -1251,6 +1282,10 @@ class GiteaConnectorTests(unittest.TestCase):
                 repository_create_tool.input_schema["required"],
                 ["name", "description", "private", "autoInit", "defaultBranch"],
             )
+            self.assertEqual(
+                repository_create_tool.input_schema["properties"]["registrationOnly"]["default"],
+                False,
+            )
             self.assertIn("search", names)
             self.assertIn("fetch", names)
             search_tool = next(tool for tool in tools if tool.name == "search")
@@ -1424,6 +1459,129 @@ class GiteaConnectorTests(unittest.TestCase):
             self.assertNotIn("fixture-token-must-not-leak", repr(fixture.recorded_bodies))
         finally:
             connector_instance.client.close()
+
+    def test_registration_only_preserves_custom_workflow_protection_and_main(self) -> None:
+        connector_instance, fixture = connector()
+        fixture._repos["acme/vulnweave"] = {
+            **copy.deepcopy(fixture._repos["acme/hub"]),
+            "name": "vulnweave",
+            "full_name": "acme/vulnweave",
+        }
+        fixture._managed_workflows["acme/vulnweave"] = "custom application release gate"
+        protection = copy.deepcopy(fixture._branch_protections["acme/hub"])
+        protection[0]["required_approvals"] = 3
+        protection[0]["status_check_contexts"] = ["VulnWeave isolated full acceptance"]
+        fixture._branch_protections["acme/vulnweave"] = protection
+        before = copy.deepcopy(
+            (fixture._repos, fixture._managed_workflows, fixture._branch_protections)
+        )
+        try:
+            with patch.object(
+                connector_instance, "branch_protection_ensure", side_effect=AssertionError
+            ):
+                for _ in range(2):
+                    result = connector_instance.repository_create(
+                        context(), "vulnweave", registration_only=True
+                    )["data"]
+                    self.assertTrue(result["registrationOnly"])
+                    self.assertTrue(result["repositoryUnchanged"])
+                    self.assertFalse(result["created"])
+                    self.assertFalse(result["governanceVerified"])
+                    self.assertNotIn("governanceReady", result)
+                    self.assertEqual(result["headSha"], "a" * 40)
+                    self.assertEqual(result["repositoryRef"], "all-vulnweave")
+            self.assertEqual(
+                connector_instance.repository_get(context(), "all-vulnweave")["data"]["fullName"],
+                "acme/vulnweave",
+            )
+            self.assertEqual(
+                (fixture._repos, fixture._managed_workflows, fixture._branch_protections), before
+            )
+            self.assertEqual(set(fixture.recorded_methods), {"GET"})
+            self.assertNotIn("fixture-token-must-not-leak", repr(result))
+            with self.assertRaises(GiteaError):
+                connector_instance.repository_get(context(OTHER_PROJECT_ID), "all-vulnweave")
+        finally:
+            connector_instance.client.close()
+
+    def test_registration_only_refuses_missing_or_empty_without_creation(self) -> None:
+        for exists in (False, True):
+            with self.subTest(exists=exists):
+                connector_instance, fixture = connector()
+                if exists:
+                    fixture._repos["acme/not-ready"] = {
+                        "owner": {"login": "acme"},
+                        "name": "not-ready",
+                        "private": True,
+                        "empty": True,
+                        "default_branch": "",
+                    }
+                try:
+                    with self.assertRaises(GiteaError):
+                        connector_instance.repository_create(
+                            context(), "not-ready", registration_only=True
+                        )
+                    self.assertEqual(set(fixture.recorded_methods), {"GET"})
+                    self.assertEqual(len(connector_instance.registry.list(PROJECT_ID)), 1)
+                finally:
+                    connector_instance.client.close()
+
+    def test_registration_only_requires_upstream_reader_authorization(self) -> None:
+        connector_instance, fixture = connector()
+        reader = GiteaClient(
+            connector_instance.client.settings,
+            StaticTokenProvider("separate-fixture-token"),
+            transport=fixture.transport(),
+        )
+        connector_instance.client = reader
+        try:
+            with patch.object(
+                reader, "repository", side_effect=GiteaError("GITEA_ACCESS_DENIED", "denied")
+            ):
+                with self.assertRaises(GiteaError) as raised:
+                    connector_instance.repository_create(context(), "hub", registration_only=True)
+                self.assertEqual(raised.exception.code, "GITEA_ACCESS_DENIED")
+            self.assertEqual(set(fixture.recorded_methods), {"GET"})
+            self.assertEqual(len(connector_instance.registry.list(PROJECT_ID)), 1)
+        finally:
+            reader.close()
+            assert connector_instance.write_client is not None
+            connector_instance.write_client.close()
+
+    def test_registration_only_refuses_drift_and_conflicting_identity(self) -> None:
+        for change in ("head", "private", "branch", "project"):
+            with self.subTest(change=change):
+                connector_instance, fixture = connector()
+                try:
+                    if change == "head":
+                        branch = connector_instance.client.branch(
+                            connector_instance.registry.resolve(PROJECT_ID, "hub-repository"),
+                            "main",
+                        )
+                        guard = patch.object(
+                            connector_instance.client,
+                            "branch",
+                            side_effect=[branch, {**branch, "commit": {"id": "b" * 40}}],
+                        )
+                    else:
+                        guard = patch.object(
+                            connector_instance,
+                            "branch_protection_ensure",
+                            side_effect=AssertionError,
+                        )
+                    if change == "branch":
+                        fixture._repos["acme/hub"]["default_branch"] = "other"
+                    with guard, self.assertRaises(GiteaError):
+                        connector_instance.repository_create(
+                            context(OTHER_PROJECT_ID) if change == "project" else context(),
+                            "hub",
+                            private=change != "private",
+                            registration_only=True,
+                        )
+                    self.assertTrue(all(method == "GET" for method in fixture.recorded_methods))
+                    self.assertEqual(len(connector_instance.registry.list(PROJECT_ID)), 1)
+                finally:
+                    connector_instance.client.close()
 
     def test_repository_create_is_idempotent_and_immediately_registered(self) -> None:
         connector_instance, fixture = connector(ClampedDiscoveryServer())
@@ -2914,6 +3072,67 @@ class GiteaConnectorTests(unittest.TestCase):
             self.assertTrue(error.safe_to_retry)
             self.assertEqual(error.expected_state, "e" * 40)
             self.assertEqual(error.actual_state, "f" * 40)
+        finally:
+            connector_instance.client.close()
+
+    def test_pull_request_list_filters_by_state_and_projects_a_summary(self) -> None:
+        connector_instance, fixture = connector()
+        try:
+            current = context()
+            fixture._pulls.append(
+                {**fixture._pulls[0], "number": 8, "state": "closed", "merged": True}
+            )
+
+            def numbers(**options: str) -> list[int]:
+                data = connector_instance.pull_request_list(current, "hub-repository", **options)
+                return [item["number"] for item in data["data"]["items"]]
+
+            self.assertEqual(numbers(), [7])
+            self.assertEqual(numbers(state="closed"), [8])
+            self.assertEqual(numbers(state="all"), [7, 8])
+            with self.assertRaises(GiteaError):
+                numbers(state="merged")
+            with self.assertRaises(GiteaError):
+                numbers(view="everything")
+
+            summary = connector_instance.pull_request_list(current, "hub-repository")
+            self.assertEqual(
+                set(summary["data"]["items"][0]),
+                {
+                    "number",
+                    "title",
+                    "state",
+                    "draft",
+                    "merged",
+                    "headRef",
+                    "headSha",
+                    "baseRef",
+                    "updatedAt",
+                },
+            )
+            full = connector_instance.pull_request_list(current, "hub-repository", view="full")
+            self.assertIn("sourceUri", full["data"]["items"][0])
+            self.assertIn("baseSha", full["data"]["items"][0])
+        finally:
+            connector_instance.client.close()
+
+    def test_pull_request_list_cursor_stays_bound_to_its_filter(self) -> None:
+        connector_instance, fixture = connector()
+        try:
+            current = context()
+            fixture._pulls.append({**fixture._pulls[0], "number": 8})
+            first = connector_instance.pull_request_list(
+                current, "hub-repository", page=PageRequest(limit=1)
+            )
+            cursor = first["data"]["nextCursor"]
+            self.assertTrue(cursor)
+            with self.assertRaises(ValueError):
+                connector_instance.pull_request_list(
+                    current,
+                    "hub-repository",
+                    page=PageRequest(limit=1, cursor=cursor),
+                    state="closed",
+                )
         finally:
             connector_instance.client.close()
 

@@ -29,6 +29,118 @@ UPSTREAM_TO_PUBLIC = {
     "generate_variants": "stitch.screen.variants",
 }
 PUBLIC_TO_UPSTREAM = {public: upstream for upstream, public in UPSTREAM_TO_PUBLIC.items()}
+_DEVICE_TYPES = [
+    "DEVICE_TYPE_UNSPECIFIED",
+    "MOBILE",
+    "DESKTOP",
+    "TABLET",
+    "AGNOSTIC",
+]
+_MODEL_IDS = [
+    "MODEL_ID_UNSPECIFIED",
+    "GEMINI_3_PRO",
+    "GEMINI_3_FLASH",
+    "GEMINI_3_1_PRO",
+    "GEMINI_3_8_FLASH",
+    "GEMINI_3_5_FLASH_LITE",
+]
+
+
+def _string(description: str, *, enum: list[str] | None = None) -> dict[str, Any]:
+    schema: dict[str, Any] = {"type": "string", "description": description}
+    if enum is not None:
+        schema["enum"] = enum
+    return schema
+
+
+PUBLIC_TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
+    "stitch.project.create": {
+        "description": "Create a Google Stitch project.",
+        "properties": {"title": _string("Project title.")},
+        "required": [],
+    },
+    "stitch.project.get": {
+        "description": "Get one Google Stitch project by resource name.",
+        "properties": {"name": _string("Project resource name.")},
+        "required": ["name"],
+    },
+    "stitch.project.list": {
+        "description": "List accessible Google Stitch projects.",
+        "properties": {"filter": _string("Optional project filter.")},
+        "required": [],
+    },
+    "stitch.screen.list": {
+        "description": "List screens in a Google Stitch project.",
+        "properties": {"projectId": _string("Project identifier.")},
+        "required": ["projectId"],
+    },
+    "stitch.screen.get": {
+        "description": "Get one screen from a Google Stitch project.",
+        # The governed catalog (catalog/tools/stitch-screen-get.yaml) follows the
+        # live Google MCP contract: one screen resource name. The worker refuses
+        # readiness when a connector requires more than the catalog declares.
+        "properties": {"name": _string("Screen resource name.")},
+        "required": ["name"],
+    },
+    "stitch.screen.generate": {
+        "description": "Generate a screen from a text prompt.",
+        "properties": {
+            "designSystem": _string("Optional design-system guidance."),
+            "deviceType": _string("Target device type.", enum=_DEVICE_TYPES),
+            "modelId": _string("Google model to use.", enum=_MODEL_IDS),
+            "projectId": _string("Project identifier."),
+            "prompt": _string("Screen-generation instructions."),
+        },
+        "required": ["projectId", "prompt"],
+    },
+    "stitch.screen.edit": {
+        "description": "Edit selected screens using a text prompt.",
+        "properties": {
+            "deviceType": _string("Target device type.", enum=_DEVICE_TYPES),
+            "modelId": _string("Google model to use.", enum=_MODEL_IDS),
+            "projectId": _string("Project identifier."),
+            "prompt": _string("Requested screen changes."),
+            "selectedScreenIds": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Screen identifiers to edit.",
+            },
+        },
+        "required": ["projectId", "selectedScreenIds", "prompt"],
+    },
+    "stitch.screen.variants": {
+        "description": "Generate variants of selected screens.",
+        "properties": {
+            "deviceType": _string("Target device type.", enum=_DEVICE_TYPES),
+            "modelId": _string("Google model to use.", enum=_MODEL_IDS),
+            "projectId": _string("Project identifier."),
+            "prompt": _string("Variant-generation instructions."),
+            "selectedScreenIds": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Screen identifiers used as variant sources.",
+            },
+            "variantOptions": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "aspects": {"type": "array", "items": {"type": "string"}},
+                    "creativeRange": _string(
+                        "Amount of creative divergence.",
+                        enum=[
+                            "CREATIVE_RANGE_UNSPECIFIED",
+                            "REFINE",
+                            "EXPLORE",
+                            "REIMAGINE",
+                        ],
+                    ),
+                    "variantCount": {"type": "integer", "minimum": 1},
+                },
+            },
+        },
+        "required": ["projectId", "selectedScreenIds", "prompt", "variantOptions"],
+    },
+}
 MAX_BODY_BYTES = 512 * 1024
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 DEFAULT_ENDPOINT = "https://stitch.googleapis.com/mcp"
@@ -88,7 +200,19 @@ def rewrite_response(document: Any, request_method: str | None) -> Any:
         if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
             continue
         if public_name := UPSTREAM_TO_PUBLIC.get(tool["name"]):
-            tools.append({**tool, "name": public_name})
+            definition = PUBLIC_TOOL_DEFINITIONS[public_name]
+            tools.append(
+                {
+                    "name": public_name,
+                    "description": definition["description"],
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": definition["properties"],
+                        "required": definition["required"],
+                    },
+                }
+            )
     return {**document, "result": {**result, "tools": tools}}
 
 

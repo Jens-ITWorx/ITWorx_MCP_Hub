@@ -224,6 +224,19 @@ class WP110GovernanceTests(unittest.TestCase):
         self.assertTrue(limiter.allow(client_id=CLIENT_ID, project="b", tool="tool"))
         self.assertTrue(limiter.allow(client_id=CLIENT_ID, project="a", tool="other"))
 
+    def test_rate_limit_drops_expired_buckets_without_weakening_the_limit(self) -> None:
+        now = [0.0]
+        limiter = SlidingWindowRateLimiter(limit=1, window_seconds=60, clock=lambda: now[0])
+        for index in range(50):
+            self.assertTrue(limiter.allow(client_id=CLIENT_ID, project="a", tool=f"t{index}"))
+        now[0] = 30.0
+        self.assertTrue(limiter.allow(client_id=CLIENT_ID, project="a", tool="live"))
+        now[0] = 61.0
+        self.assertFalse(limiter.allow(client_id=CLIENT_ID, project="a", tool="live"))
+        self.assertEqual(set(limiter._entries), {(str(CLIENT_ID), "a", "live")})
+        now[0] = 91.0
+        self.assertTrue(limiter.allow(client_id=CLIENT_ID, project="a", tool="live"))
+
     def test_connector_policy_denies_before_target_and_emits_one_event(self) -> None:
         audit = InMemoryAuditLog()
         engine = PolicyEngine(

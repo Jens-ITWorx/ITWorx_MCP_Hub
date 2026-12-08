@@ -27,6 +27,10 @@ coverage/
 playwright-report/
 test-results/
 
+# local agent tooling output
+.codex-remote-attachments/
+.playwright-mcp/
+
 # IDE / OS
 .vscode/
 .idea/

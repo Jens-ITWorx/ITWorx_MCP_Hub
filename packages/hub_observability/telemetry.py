@@ -86,6 +86,15 @@ def sanitize_fields(value: Any, *, _key: str = "") -> Any:
     return str(value)[:512]
 
 
+def release_version() -> str:
+    """Return the version stamped on log records.
+
+    APP_VERSION wins, then the HUB_RELEASE_VERSION that the /version endpoints
+    use, then the tagged release. The old "dev" default mislabelled production.
+    """
+    return os.environ.get("APP_VERSION") or os.environ.get("HUB_RELEASE_VERSION") or "1.0.0"
+
+
 class StructuredLogger:
     def __init__(self, service: str, *, stream: TextIO | None = None) -> None:
         self.service = service[:64]
@@ -103,8 +112,8 @@ class StructuredLogger:
         record = {
             "timestamp": datetime.now(UTC).isoformat(),
             "service": self.service,
-            "version": os.environ.get("APP_VERSION", "dev")[:64],
-            "environment": os.environ.get("APP_ENV", "unknown")[:32],
+            "version": release_version()[:64],
+            "environment": (os.environ.get("APP_ENV") or "production")[:32],
             "traceId": safe_trace_id,
             "eventCode": event_code[:96],
             "level": level[:16],

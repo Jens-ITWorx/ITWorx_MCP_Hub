@@ -278,6 +278,9 @@ class ProductionRuntimeContractTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("uv sync --locked --no-dev", dockerfile)
+        # DIAG-03: uv's cache (random archive IDs, HTTP metadata) made the layer
+        # non-reproducible and shipped ~4600 cache files in every image.
+        self.assertIn("UV_NO_CACHE=1 UV_PROJECT_ENVIRONMENT=/opt/venv uv sync", dockerfile)
         self.assertIn("COPY connectors /opt/hub/connectors", dockerfile)
         self.assertIn("COPY contracts /opt/hub/contracts", dockerfile)
         self.assertIn("COPY apps/web", dockerfile)
@@ -296,6 +299,7 @@ class ProductionRuntimeContractTests(unittest.TestCase):
             "connector-gitea": "services.runtime.connector_gitea",
             "connector-unraid": "services.runtime.connector_unraid",
             "connector-mobilityops": "services.runtime.connector_mobilityops",
+            "connector-rombuilder": "services.runtime.connector_rombuilder",
             "connector-projectbrain": "services.runtime.connector_projectbrain",
             "connector-appops": "services.runtime.connector_appops",
             "connector-stitch": "services.runtime.connector_stitch",
@@ -490,8 +494,23 @@ class ProductionRuntimeContractTests(unittest.TestCase):
                     ROOT / "catalog",
                     "https://auth.itworx.test/application/o/itworx/",
                 )
+                first_cycle = len(fake.requests)
+                reconcile_runtime_state(
+                    contextforge,
+                    sessions,
+                    ROOT / "catalog",
+                    "https://auth.itworx.test/application/o/itworx/",
+                )
             finally:
                 contextforge.close()
+        # A converged cycle reads each inventory once instead of once per record,
+        # and writes nothing.
+        steady = fake.requests[first_cycle:]
+        self.assertEqual({method for method, _, _ in steady}, {"GET"})
+        gateway_reads = [path for _, path, _ in steady if path == "/gateways"]
+        self.assertLessEqual(len(gateway_reads), 2)
+        server_reads = [path for _, path, _ in steady if path == "/servers"]
+        self.assertLessEqual(len(server_reads), 2)
         with sessions() as session:
             aliases = SqlAlchemyAliasSource(
                 session,
@@ -753,6 +772,7 @@ class ProductionRuntimeContractTests(unittest.TestCase):
             ContextForgeSettings,
             FakeContextForge,
         )
+        from services.control_api.contextforge.client import ROMBUILDER_PRODUCTION_SERVER_ID
         from services.control_api.contextforge.models import GatewayTestResult
         from services.control_api.persistence import (
             Base,
@@ -801,7 +821,18 @@ class ProductionRuntimeContractTests(unittest.TestCase):
                         )
 
             with sessions() as session:
-                states = set(session.scalars(select(VirtualServerRow.health_state)).all())
+                states = set(
+                    session.scalars(
+                        select(VirtualServerRow.health_state).where(
+                            VirtualServerRow.enabled.is_(True)
+                        )
+                    ).all()
+                )
+                staged_rom = session.get(VirtualServerRow, ROMBUILDER_PRODUCTION_SERVER_ID)
+                self.assertIsNotNone(staged_rom)
+                self.assertFalse(staged_rom.enabled)
+                self.assertEqual(staged_rom.health_state, "unavailable")
+                self.assertIsNone(staged_rom.gateway_external_id)
                 aliases = SqlAlchemyAliasSource(
                     session,
                     workspace_id=workspace_id,
@@ -810,6 +841,7 @@ class ProductionRuntimeContractTests(unittest.TestCase):
             self.assertEqual(states, {"degraded"})
             self.assertTrue(aliases)
             self.assertTrue(all(alias.enabled for alias in aliases))
+            self.assertTrue(all(alias.project_slug != "rombuilder" for alias in aliases))
         finally:
             contextforge.close()
             engine.dispose()

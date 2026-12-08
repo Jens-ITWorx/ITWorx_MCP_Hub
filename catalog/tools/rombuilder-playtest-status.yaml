@@ -1,0 +1,34 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Playtest Status",
+    "slug": "rombuilder-playtest-status"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.playtest.status",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Read whether a managed ROM artifact is available for playtesting and the current blockers/warnings. This tool does not launch a GUI emulator.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 20000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "metadata",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

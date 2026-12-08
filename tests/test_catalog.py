@@ -42,7 +42,7 @@ class CatalogLoaderTests(unittest.TestCase):
         loader = CountingCatalogLoader(ROOT / "catalog")
         report = loader.load()
         self.assertTrue(report.valid, report.issues)
-        self.assertEqual(len(report.documents), 281)
+        self.assertEqual(len(report.documents), 305)
         self.assertEqual(report.issues, ())
         self.assertEqual(loader.store_loads, 1)
 
@@ -87,7 +87,7 @@ class CatalogLoaderTests(unittest.TestCase):
     def test_committed_catalog_validates_without_network_or_secret_values(self) -> None:
         report = CatalogLoader(ROOT / "catalog").load()
         self.assertTrue(report.valid, report.issues)
-        self.assertEqual(len(report.documents), 281)
+        self.assertEqual(len(report.documents), 305)
         self.assertEqual(len(report.issues), 0)
         self.assertIsNotNone(report.desired_hash)
 
@@ -126,6 +126,32 @@ class CatalogLoaderTests(unittest.TestCase):
         )
         self.assertTrue(policy["spec"]["conditions"]["requireEnabledClient"])
         self.assertTrue(policy["spec"]["conditions"]["requireBinding"])
+
+    def test_rombuilder_profile_is_exact_default_deny_and_schema_synced(self) -> None:
+        from connectors.rombuilder.server import ROMBUILDER_TOOLS
+
+        project = json.loads((ROOT / "catalog/projects/rombuilder.yaml").read_text())
+        server = project["spec"]["virtualServers"][0]
+        manifests = {}
+        for path in (ROOT / "catalog/tools").glob("rombuilder-*.yaml"):
+            spec = json.loads(path.read_text(encoding="utf-8"))["spec"]
+            manifests[spec["canonicalName"]] = spec
+
+        allowed = server["toolAllowPatterns"]
+        self.assertEqual(server["defaultDecision"], "deny")
+        self.assertEqual(server["resourceAllowPatterns"], [])
+        self.assertTrue(all(not any(char in name for char in "*?[") for name in allowed))
+        self.assertEqual(
+            set(allowed),
+            {"project.status.get", *manifests},
+        )
+        runtime = {tool.canonical_name: tool for tool in ROMBUILDER_TOOLS}
+        self.assertEqual(set(runtime), set(manifests))
+        for name, spec in manifests.items():
+            with self.subTest(tool=name):
+                self.assertEqual(spec["inputSchema"], runtime[name].input_schema)
+                self.assertLessEqual(spec["limits"]["maxOutputBytes"], 262144)
+                self.assertLessEqual(spec["limits"]["maxItems"], 100)
 
     def test_gitea_analysis_profile_stays_small_and_job_only(self) -> None:
         profile = json.loads(

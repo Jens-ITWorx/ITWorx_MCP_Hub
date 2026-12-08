@@ -23,6 +23,10 @@ references, Docker networks, DNS expectations, and TCP reachability without
 printing secret values. It must be run with an external production env file;
 the repository `.env.example` is intentionally not sufficient.
 
+`tower_deploy.py` deploys Hub services straight to Tower over SSH (plan, build,
+Trivy scan, backup, rollout with automatic rollback). See
+`docs/09-release/TOWER_DIRECT_DEPLOY.md`.
+
 `verify_demo_token_runtime.py` is a second, live-Docker read-only gate for the
 Fleet Ops demo token. Run it on Tower immediately before minting or revoking:
 

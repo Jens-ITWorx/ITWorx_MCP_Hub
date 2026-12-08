@@ -44,8 +44,8 @@ from .common import (
     run_asgi,
 )
 from .demo_token import TOKEN_PREFIX, DemoTokenAuthenticator, load_demo_token_signing_key
-from .mcp_skills import StaticSkills
 from .oauth_metadata import OAuthMetadataSettings, bearer_challenge
+from .rombuilder_activation_runtime import build_rombuilder_activation_guard
 
 
 class JsonLineInvocationRecorder(InvocationRecorder):
@@ -74,6 +74,9 @@ class JsonLineInvocationRecorder(InvocationRecorder):
             ),
             flush=True,
         )
+
+
+_LAST_SEEN_WRITE_INTERVAL_SECONDS = 60
 
 
 def _policy_engine(catalog_root: Path) -> PolicyEngine:
@@ -180,8 +183,16 @@ class DatabaseMachineAuthenticator:
             )
             if client is None:
                 raise UnknownMachinePrincipal()
-            client.last_seen_at = datetime.now(UTC)
-            session.commit()
+            # last_seen_at is display-only; the active-status check above still runs
+            # on every request. Writing it at most once a minute saves an UPDATE and
+            # a WAL flush per call.
+            now = datetime.now(UTC)
+            seen = client.last_seen_at
+            if seen is not None and seen.tzinfo is None:
+                seen = seen.replace(tzinfo=UTC)
+            if seen is None or (now - seen).total_seconds() >= _LAST_SEEN_WRITE_INTERVAL_SECONDS:
+                client.last_seen_at = now
+                session.commit()
             binding = MachineClientBinding(
                 subject=client.subject,
                 client_id=UUID(str(client.id)),
@@ -262,6 +273,14 @@ def _oidc_providers() -> tuple[OIDCProviderClient, ...]:
     return tuple(providers)
 
 
+def _static_skills() -> Any:
+    # Imported here, not at module level: the control API imports this module for
+    # _policy_engine and must not load the MCP SDK that the skills extension needs.
+    from .mcp_skills import StaticSkills
+
+    return StaticSkills(serve_public_widgets=True)
+
+
 def build_app() -> FastAPI:
     oauth_metadata = OAuthMetadataSettings.from_environment()
     engine = create_engine_from_url(hub_database_url())
@@ -336,7 +355,8 @@ def build_app() -> FastAPI:
             client_id=client_id,
             trace_id=trace_id,
         ),
-        mcp_extension=StaticSkills(serve_public_widgets=True),
+        mcp_extension=_static_skills(),
+        rombuilder_activation_guard=build_rombuilder_activation_guard(sessions),
     )
 
     @asynccontextmanager

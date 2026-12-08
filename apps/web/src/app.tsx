@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClientOnboardingResult, DashboardSnapshot, ManagementApiClient, ManagementRole, SessionStatus } from "./contracts";
 import { routeTitle } from "./contracts";
-import { ApiError, createApiClient, safeApiMessage } from "./api";
+import { ApiError, createApiClient, onUnauthorized, safeApiMessage } from "./api";
 import { RbacProvider } from "./rbac-context";
 import { can } from "./rbac";
-import { basePath, connectorDetailId, resourceKind, usePath } from "./routing";
+import { basePath, connectorDetailId, projectDetailId, resourceKind, usePath } from "./routing";
 import { Brand } from "./components/Brand";
 import { CommandMenu } from "./components/CommandMenu";
 import { ErrorPanel } from "./components/ErrorPanel";
@@ -29,12 +29,15 @@ export function App({ api: apiProp }: { api?: ManagementApiClient }) {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [loadState, setLoadState] = useState<"idle" | "loading" | "error">("loading");
   const [error, setError] = useState("The control API is unavailable.");
+  const [forbidden, setForbidden] = useState(false);
   const [roles, setRoles] = useState<ManagementRole[]>([]);
   const [subject, setSubject] = useState<string | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [createdClient, setCreatedClient] = useState<ClientOnboardingResult["client"] | null>(null);
   const identitySubject = useRef<string | null>(null);
+  const sessionRef = useRef<SessionStatus>(session);
+  sessionRef.current = session;
   identitySubject.current = session === "authenticated" ? subject : null;
   const navTriggerRef = useRef<HTMLButtonElement>(null);
   const navCloseRef = useRef<HTMLButtonElement>(null);
@@ -55,6 +58,7 @@ export function App({ api: apiProp }: { api?: ManagementApiClient }) {
   const load = async () => {
     setSession("checking");
     setLoadState("loading");
+    setForbidden(false);
     let current;
     try {
       current = await api.session();
@@ -66,6 +70,7 @@ export function App({ api: apiProp }: { api?: ManagementApiClient }) {
         return;
       }
       clearIdentity();
+      setSession("unauthenticated");
       setError(safeApiMessage(caught));
       setLoadState("error");
       return;
@@ -88,6 +93,7 @@ export function App({ api: apiProp }: { api?: ManagementApiClient }) {
         setSession("expired");
         setError(caught.message);
       } else {
+        setForbidden(caught instanceof ApiError && caught.status === 403);
         setError(safeApiMessage(caught));
       }
       setLoadState("error");
@@ -95,6 +101,24 @@ export function App({ api: apiProp }: { api?: ManagementApiClient }) {
   };
 
   useEffect(() => { void load(); }, []);
+  // Any 401 from the API client while signed in means the server-side session
+  // is gone: switch the whole shell to the expired state (with its
+  // re-authenticate link) instead of leaving a page-level dead-end Retry.
+  useEffect(() => onUnauthorized(() => {
+    if (sessionRef.current !== "authenticated") return;
+    sessionRef.current = "expired";
+    clearIdentity();
+    setForbidden(false);
+    setCommandOpen(false);
+    setSession("expired");
+    setError("Your management session has expired.");
+    setLoadState("error");
+  }), []);
+  useEffect(() => {
+    const detailName = projectDetailId(path) ?? connectorDetailId(path);
+    const page = session === "unauthenticated" ? "Sign in" : session === "expired" ? "Session expired" : detailName ? `${detailName} · ${title}` : title;
+    document.title = `${page} · ITWorx MCP Hub`;
+  }, [path, session, title]);
   useEffect(() => { setNavOpen(false); }, [path]);
   useEffect(() => {
     const media = window.matchMedia("(max-width: 840px)");
@@ -165,7 +189,7 @@ export function App({ api: apiProp }: { api?: ManagementApiClient }) {
     : session === "unauthenticated" && loadState === "idle"
       ? <AuthGateway />
       : loadState === "error"
-        ? <ErrorPanel message={error} expired={session === "expired"} retry={() => void load()} />
+        ? <ErrorPanel message={error} expired={session === "expired"} forbidden={forbidden} subject={subject} roles={roles} retry={() => void load()} />
         : detail
           ? <ProjectDetail key={basePath(path)} path={path} navigate={navigate} api={api} />
           : connectorId
@@ -177,8 +201,8 @@ export function App({ api: apiProp }: { api?: ManagementApiClient }) {
                 : basePath(path) === "/operations"
                   ? <Operations path={path} navigate={navigate} snapshot={snapshot} api={api} />
                   : basePath(path) === "/settings"
-                    ? <SettingsPage path={path} navigate={navigate} />
-                    : <ForbiddenPanel />;
+                    ? <SettingsPage path={path} navigate={navigate} subject={subject} roles={roles} />
+                    : <ForbiddenPanel subject={subject} roles={roles} />;
 
   return (
     <RbacProvider roles={roles}>

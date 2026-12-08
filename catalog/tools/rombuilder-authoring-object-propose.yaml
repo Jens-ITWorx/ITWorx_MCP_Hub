@@ -1,0 +1,154 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Object Proposal",
+    "slug": "rombuilder-authoring-object-propose"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.authoring.object.propose",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Create one unapproved typed object draft through ROMbuilder semantic validation. Source paths, shell/build controls and force semantics are not caller-controlled.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "additionalProperties": false,
+          "properties": {
+            "changeType": {
+              "$ref": "#/$defs/ChangeType"
+            },
+            "title": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "summary": {
+              "$ref": "#/$defs/OptionalText"
+            },
+            "regionId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "mapId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "targetId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "before": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ObjectRecord"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "updates": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ObjectRecord"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "changeType",
+            "title",
+            "regionId",
+            "mapId",
+            "targetId"
+          ],
+          "title": "ObjectAuthoringRequest",
+          "type": "object"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "$defs": {
+        "BoundedText": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ChangeType": {
+          "enum": [
+            "add",
+            "update",
+            "move",
+            "delete"
+          ],
+          "type": "string"
+        },
+        "Coordinate": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "NonNegative": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ObjectRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "localId": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "x": {
+              "$ref": "#/$defs/Coordinate"
+            },
+            "y": {
+              "$ref": "#/$defs/Coordinate"
+            },
+            "sprite": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "movementType": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "facing": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "scriptLabel": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "visibilityFlag": {
+              "$ref": "#/$defs/BoundedText"
+            }
+          },
+          "title": "ObjectRecord",
+          "type": "object"
+        },
+        "OptionalText": {
+          "maxLength": 4000,
+          "type": "string"
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 20000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

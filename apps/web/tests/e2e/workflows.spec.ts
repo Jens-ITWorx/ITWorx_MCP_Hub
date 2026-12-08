@@ -48,9 +48,11 @@ test.describe("management workflows, driven end to end from the browser", () => 
     page,
   }) => {
     await page.goto("/policies");
-    await page.getByLabel("Project").selectOption({ label: "Ludarium" });
-    await page.getByLabel("Environment").selectOption("prod");
-    await page.getByLabel("Tool").selectOption({ label: "Knowledge Document Search" });
+    const simulator = page.locator(".workflow-panel", { has: page.getByRole("heading", { name: "Policy simulator" }) });
+    await simulator.getByLabel("Project").selectOption({ label: "Ludarium" });
+    await simulator.getByLabel("Environment").selectOption("prod");
+    await simulator.getByRole("combobox", { name: "Tool" }).fill("knowledge");
+    await simulator.getByRole("option", { name: /Knowledge Document Search/ }).click();
     await page.getByRole("button", { name: "Explain decision" }).click();
 
     const decisionCard = page.getByRole("status").filter({ hasText: "Matched:" });
@@ -68,9 +70,9 @@ test.describe("management workflows, driven end to end from the browser", () => 
     if (await outcome.filter({ hasText: "Valid preview" }).count()) {
       await expect(applyButton).toBeEnabled();
       await applyButton.click();
-      await expect(page.getByRole("dialog")).toContainText("All registered project routes may be updated");
+      await expect(page.getByRole("dialog")).toContainText("only the registered routes");
       await page.getByRole("button", { name: "Confirm apply" }).click();
-      await expect(page.getByText(/Catalog reconciliation completed and verified/)).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText(/Project catalog reconciliation completed and verified/)).toBeVisible({ timeout: 15_000 });
     } else {
       await expect(applyButton).toBeDisabled();
     }
@@ -119,9 +121,11 @@ test.describe("management workflows, driven end to end from the browser", () => 
 
   test("policy simulation renders a step-by-step decision trace, not just the top-line result", async ({ page }) => {
     await page.goto("/policies");
-    await page.getByLabel("Project").selectOption({ label: "Ludarium" });
-    await page.getByLabel("Environment").selectOption("prod");
-    await page.getByLabel("Tool").selectOption({ label: "Knowledge Document Search" });
+    const simulator = page.locator(".workflow-panel", { has: page.getByRole("heading", { name: "Policy simulator" }) });
+    await simulator.getByLabel("Project").selectOption({ label: "Ludarium" });
+    await simulator.getByLabel("Environment").selectOption("prod");
+    await simulator.getByRole("combobox", { name: "Tool" }).fill("knowledge");
+    await simulator.getByRole("option", { name: /Knowledge Document Search/ }).click();
     await page.getByRole("button", { name: "Explain decision" }).click();
 
     await expect(page.getByText("Decision logic trace")).toBeVisible();
@@ -161,25 +165,31 @@ test.describe("management workflows, driven end to end from the browser", () => 
     await page.goto("/");
     const dashboardDrift = await page.locator(".metric-card", { hasText: "Reconcile drift" }).locator("strong").innerText();
     await page.goto("/operations");
-    await expect(page.getByRole("heading", { name: "Operations" })).toBeVisible();
+    // The route title (h1) renders before the data; the panel heading (h2) proves the page loaded.
+    await expect(page.getByRole("heading", { name: "Operations", level: 2 })).toBeVisible();
     const operationsDrift = await page.locator(".metric-card", { hasText: "Reconcile drift" }).locator("strong").innerText();
     expect(operationsDrift).toBe(dashboardDrift);
   });
 
   test("tool readiness validates the full registered path without invoking the tool", async ({ page }) => {
     await page.goto("/tools");
+    await page.locator(".workflow-panel").getByLabel("Project").selectOption({ label: "Fleet Ops" });
     await page.getByRole("button", { name: "Validate and preview" }).click();
     await expect(page.getByText("Valid preview")).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: "Apply approved catalog" }).click();
     await page.getByRole("button", { name: "Confirm apply" }).click();
-    await expect(page.getByText(/Catalog reconciliation completed and verified/)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/Project catalog reconciliation completed and verified/)).toBeVisible({ timeout: 15_000 });
 
     await page.getByLabel("Filter records").fill("Fleet Ops Operations Summary");
     const row = page.getByRole("row", { name: /Fleet Ops Operations Summary/ });
     await row.getByRole("button", { name: "Readiness" }).click();
     await page.getByRole("dialog").getByLabel("Project").selectOption({ label: "Fleet Ops" });
     await page.getByRole("dialog").getByLabel("Environment").selectOption("prod");
+    const readinessResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/tools/test" && response.request().method() === "POST");
     await page.getByRole("button", { name: "Run readiness check" }).click();
+    const readiness = await readinessResponse;
+    expect(readiness.status()).toBe(200);
+    expect((await readiness.json()).ready).toBe(true);
 
     await expect(page.getByRole("dialog").getByText("Ready", { exact: true })).toBeVisible();
     await expect(page.getByRole("dialog").getByText(/no MCP tool invocation was performed/i)).toBeVisible();
@@ -224,9 +234,12 @@ test.describe("management workflows, driven end to end from the browser", () => 
     await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe("");
   });
 
-  test("Operations page shows an honest placeholder for approvals, not a fabricated queue", async ({ page }) => {
+  test("Operations page leads with health and alerts and shows no fabricated approvals queue", async ({ page }) => {
     await page.goto("/operations");
-    await expect(page.getByRole("heading", { name: "Approvals" })).toBeVisible();
-    await expect(page.getByText(/Approval workflow is not yet part of the authorized v1 management surface/)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Operations", level: 2 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Current attention queue" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Approvals" })).toHaveCount(0);
+    const firstPanel = await page.evaluate(() => document.querySelector(".operations-page > section")?.id ?? null);
+    expect(firstPanel).toBe("operations-checks");
   });
 });

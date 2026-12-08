@@ -41,7 +41,7 @@ export const navigation: NavigationGroup[] = [
   },
   {
     label: "Admin",
-    items: [{ href: "/settings", label: "Platform", description: "Session and platform preferences", icon: "settings" }],
+    items: [{ href: "/settings", label: "Account", description: "Signed-in account and display preferences", icon: "settings" }],
   },
 ];
 

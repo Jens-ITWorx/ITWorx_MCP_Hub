@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, createApiClient, logoutSession } from "../src/api";
+import { ApiError, createApiClient, errorDetail, logoutSession, onUnauthorized } from "../src/api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -98,5 +98,50 @@ describe("management API safety contracts", () => {
   it("converts non-success responses to typed safe errors", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 403 }));
     await expect(createApiClient().dashboard()).rejects.toBeInstanceOf(ApiError);
+  });
+  it("binds catalog apply to the selected project and reviewed hash with CSRF", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ authenticated: true, csrf_token: "csrf-catalog" }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ valid: true, scope: "project", planHash: "a".repeat(64) }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ accepted: true, message: "Verified" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createApiClient();
+    await api.session();
+    const preview = await api.previewCatalog({ project: "server-ops" });
+    await api.applyCatalog({ project: "server-ops", planHash: preview.planHash });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/catalog/projects/server-ops/preview");
+    expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/catalog/projects/server-ops/apply");
+    expect(fetchMock.mock.calls[2]?.[1]).toEqual(expect.objectContaining({ body: JSON.stringify({ planHash: "a".repeat(64) }), headers: expect.objectContaining({ "X-CSRF-Token": "csrf-catalog" }) }));
+  });
+  it("shows the server's 4xx detail but keeps generic text for 5xx and auth failures", async () => {
+    const respond = (status: number, body: unknown) => vi.fn().mockResolvedValue({ ok: false, status, json: async () => body });
+    vi.stubGlobal("fetch", respond(404, { detail: "project is not registered" }));
+    await expect(createApiClient().projectDetail("nope")).rejects.toMatchObject({ status: 404, message: "project is not registered" });
+    vi.stubGlobal("fetch", respond(422, { detail: [{ loc: ["query", "limit"], msg: "Input should be less than or equal to 100" }] }));
+    await expect(createApiClient().dashboard()).rejects.toMatchObject({ message: "limit: Input should be less than or equal to 100" });
+    vi.stubGlobal("fetch", respond(409, { unrelated: true }));
+    await expect(createApiClient().dashboard()).rejects.toMatchObject({ message: "The request was rejected (409)." });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 400, json: async () => { throw new SyntaxError("not json"); } }));
+    await expect(createApiClient().dashboard()).rejects.toMatchObject({ message: "The request was rejected (400)." });
+    vi.stubGlobal("fetch", respond(500, { detail: "PRIVATE-STACK-TRACE" }));
+    await expect(createApiClient().dashboard()).rejects.toMatchObject({ message: "The control API is unavailable." });
+    vi.stubGlobal("fetch", respond(403, { detail: "PRIVATE-POLICY-DETAIL" }));
+    await expect(createApiClient().dashboard()).rejects.toMatchObject({ message: "Your current account is not permitted to perform this action." });
+    expect(errorDetail({ detail: "x".repeat(400) })?.length).toBe(300);
+    expect(errorDetail("plain")).toBeUndefined();
+  });
+  it("notifies registered listeners on any 401 so the shell can show the expired state", async () => {
+    const listener = vi.fn();
+    const unsubscribe = onUnauthorized(listener);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 401 }));
+    await expect(createApiClient().resource("tools", { filter: "", limit: 25 })).rejects.toMatchObject({ status: 401, message: "Your management session has expired." });
+    expect(listener).toHaveBeenCalledTimes(1);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+    await expect(createApiClient().dashboard()).rejects.toBeInstanceOf(ApiError);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 401 }));
+    await expect(createApiClient().dashboard()).rejects.toBeInstanceOf(ApiError);
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 });

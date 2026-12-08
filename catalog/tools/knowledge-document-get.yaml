@@ -21,6 +21,17 @@
           "type": "string",
           "pattern": "^itworx-docs://",
           "maxLength": 2048
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Byte offset to start reading at; pass nextOffset from a truncated read."
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200000,
+          "description": "Maximum bytes to return (default 200000)."
         }
       },
       "required": [
@@ -58,6 +69,21 @@
         "generatedAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "nextOffset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "totalBytes": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [

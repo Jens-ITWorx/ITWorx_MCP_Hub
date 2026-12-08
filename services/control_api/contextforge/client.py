@@ -7,9 +7,9 @@ import json
 import os
 import time
 from base64 import b64encode
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, NoReturn, Protocol, cast
 from uuid import UUID
 
 import httpx
@@ -28,6 +28,9 @@ from .models import (
     VirtualServerDesiredState,
     VirtualServerHandle,
 )
+
+ROMBUILDER_PRODUCTION_SERVER_ID = UUID("5d41414c-8f37-5c8e-9814-eeb1360a1e8a")
+ROMBUILDER_PRODUCTION_SERVER_NAME = "rombuilder-prod"
 
 
 class GatewayAdapter(Protocol):
@@ -264,7 +267,8 @@ class ContextForgeClient:
             )
         return tuple(self._snapshot(item)[1] for item in entities if isinstance(item, dict))
 
-    def _find(self, slug: str) -> GatewayHandle | None:
+    def gateway_inventory(self) -> tuple[Any, ...]:
+        """Read the raw gateway records once, for a caller ensuring several in a row."""
         value = self._request(
             "GET",
             "/gateways",
@@ -278,11 +282,90 @@ class ContextForgeClient:
             if isinstance(value, dict)
             else []
         )
-        for item in entities if isinstance(entities, list) else []:
+        return tuple(entities) if isinstance(entities, list) else ()
+
+    def _find(self, slug: str, inventory: Sequence[Any] | None = None) -> GatewayHandle | None:
+        for item in self.gateway_inventory() if inventory is None else inventory:
             if isinstance(item, dict) and (item.get("name") or item.get("slug")) == slug:
                 external_id, snapshot = self._snapshot(item)
                 return GatewayHandle(external_id=external_id, snapshot=snapshot)
         return None
+
+    def registered_gateway(self, slug: str) -> GatewayHandle | None:
+        """Read an existing gateway without creating, refreshing or renaming it."""
+        value = self._request(
+            "GET",
+            "/gateways",
+            params={"limit": 100, "include_pagination": "false"},
+            retryable=True,
+        )
+        entities = (
+            value
+            if isinstance(value, list)
+            else value.get("gateways")
+            if isinstance(value, dict)
+            else None
+        )
+        if (
+            not isinstance(entities, list)
+            or len(entities) >= 100
+            or (
+                isinstance(value, dict)
+                and any(value.get(key) for key in ("nextCursor", "next_cursor", "has_more"))
+            )
+            or any(not isinstance(item, dict) for item in entities)
+        ):
+            raise ContextForgeError("gateway_invalid_response", "Gateway inventory is incomplete.")
+        matches = [
+            self._snapshot(item)
+            for item in entities
+            if (item.get("name") or item.get("slug")) == slug
+        ]
+        if len(matches) > 1:
+            raise ContextForgeError("gateway_invalid_response", "Gateway identity is ambiguous.")
+        return GatewayHandle(external_id=matches[0][0], snapshot=matches[0][1]) if matches else None
+
+    def registered_virtual_server(self, external_id: UUID, name: str) -> VirtualServerHandle | None:
+        """Read and strictly bind both external identity and name; never adopt a collision."""
+        value = self._request(
+            "GET",
+            "/servers",
+            params={"limit": 0, "include_pagination": "false", "include_inactive": "true"},
+            retryable=True,
+        )
+        entities = (
+            value
+            if isinstance(value, list)
+            else value.get("servers")
+            if isinstance(value, dict)
+            else None
+        )
+        if (
+            not isinstance(entities, list)
+            or len(entities) > 1000
+            or (
+                isinstance(value, dict)
+                and any(value.get(key) for key in ("nextCursor", "next_cursor", "has_more"))
+            )
+            or any(not isinstance(item, dict) for item in entities)
+        ):
+            raise ContextForgeError("gateway_invalid_response", "Server inventory is incomplete.")
+        matches = []
+        for item in entities:
+            candidate = self._server_handle(item)
+            try:
+                same_id = UUID(candidate.external_id) == external_id
+            except ValueError:
+                same_id = False
+            if candidate.name == name or same_id:
+                if not same_id or candidate.name != name:
+                    raise ContextForgeError(
+                        "gateway_invalid_response", "Server identity conflicts."
+                    )
+                matches.append(candidate)
+        if len(matches) > 1:
+            raise ContextForgeError("gateway_invalid_response", "Server identity is ambiguous.")
+        return matches[0] if matches else None
 
     @staticmethod
     def _desired_payload(desired: GatewayDesiredState) -> dict[str, Any]:
@@ -304,9 +387,22 @@ class ContextForgeClient:
         external_id, snapshot = self._snapshot(value)
         return GatewayHandle(external_id=external_id, snapshot=snapshot)
 
-    def ensure_gateway(self, desired: GatewayDesiredState) -> GatewayHandle:
-        existing = self._find(desired.slug)
+    def ensure_gateway(
+        self,
+        desired: GatewayDesiredState,
+        *,
+        before_write: Callable[[], None] | None = None,
+        inventory: Sequence[Any] | None = None,
+    ) -> GatewayHandle:
+        """Create or update one gateway.
+
+        ``inventory`` is an earlier :meth:`gateway_inventory` result. Without it the
+        gateway list is read again, which is what a single ensure should do.
+        """
+        existing = self._find(desired.slug, inventory)
         if existing is None:
+            if before_write is not None:
+                before_write()
             return self.create_gateway(desired)
         # ContextForge can deactivate a gateway after repeated upstream failures
         # while leaving its configured ``enabled`` flag set.  Treat runtime status
@@ -321,6 +417,8 @@ class ContextForgeClient:
             or existing.snapshot.passthrough_headers != desired.passthrough_headers
             or runtime_status not in {"active", "healthy", "online", "ready"}
         ):
+            if before_write is not None:
+                before_write()
             return self.update_gateway(existing, desired)
         return existing
 
@@ -387,7 +485,10 @@ class ContextForgeClient:
         return tuple(sorted(tools, key=lambda item: item.name))
 
     def ensure_canonical_tool_names(
-        self, tools: tuple[GatewayTool, ...]
+        self,
+        tools: tuple[GatewayTool, ...],
+        *,
+        before_write: Callable[[], None] | None = None,
     ) -> tuple[GatewayTool, ...]:
         """Publish connector names verbatim instead of ContextForge prefixes.
 
@@ -402,6 +503,8 @@ class ContextForgeClient:
             if tool.published_name == tool.name:
                 canonical.append(tool)
                 continue
+            if before_write is not None:
+                before_write()
             value = self._request(
                 "PUT", f"/tools/{tool.external_id}", json_body={"customName": tool.name}
             )
@@ -412,7 +515,14 @@ class ContextForgeClient:
             canonical.append(tool.model_copy(update={"published_name": tool.name}))
         return tuple(canonical)
 
-    def refresh_gateway(self, handle: GatewayHandle) -> None:
+    def refresh_gateway(
+        self,
+        handle: GatewayHandle,
+        *,
+        before_write: Callable[[], None] | None = None,
+    ) -> None:
+        if before_write is not None:
+            before_write()
         value = self._request(
             "POST",
             f"/gateways/{handle.external_id}/tools/refresh",
@@ -495,7 +605,8 @@ class ContextForgeClient:
             ),
         )
 
-    def _find_server(self, desired: VirtualServerDesiredState) -> VirtualServerHandle | None:
+    def server_inventory(self) -> tuple[Any, ...]:
+        """Read the raw virtual server records once, for a caller ensuring several in a row."""
         value = self._request(
             "GET",
             "/servers",
@@ -509,7 +620,12 @@ class ContextForgeClient:
             if isinstance(value, dict)
             else []
         )
-        for item in entities if isinstance(entities, list) else []:
+        return tuple(entities) if isinstance(entities, list) else ()
+
+    def _find_server(
+        self, desired: VirtualServerDesiredState, inventory: Sequence[Any] | None = None
+    ) -> VirtualServerHandle | None:
+        for item in self.server_inventory() if inventory is None else inventory:
             if not isinstance(item, dict):
                 continue
             candidate = self._server_handle(item)
@@ -534,8 +650,217 @@ class ContextForgeClient:
             payload["id"] = str(desired.external_id)
         return payload
 
-    def ensure_virtual_server(self, desired: VirtualServerDesiredState) -> VirtualServerHandle:
-        existing = self._find_server(desired)
+    def update_registered_virtual_server(
+        self,
+        desired: VirtualServerDesiredState,
+        expected: VirtualServerHandle,
+        *,
+        before_write: Callable[[], None] | None = None,
+    ) -> VirtualServerHandle:
+        """Update only the captured UUID, never create or adopt a name collision.
+
+        ContextForge has no upstream CAS. An external replacement after the last
+        read can make this exact-ID PUT fail, but cannot redirect it to a new ID.
+        """
+        try:
+            expected_id = UUID(expected.external_id)
+        except ValueError as exc:
+            raise ContextForgeError(
+                "gateway_identity_conflict", "Virtual server identity is invalid."
+            ) from exc
+        if expected_id != desired.external_id or expected.name != desired.name:
+            raise ContextForgeError("gateway_identity_conflict", "Virtual server identity changed.")
+        current = self.registered_virtual_server(desired.external_id, desired.name)
+        if current != expected or not expected.enabled:
+            raise ContextForgeError(
+                "gateway_identity_conflict", "Virtual server changed; obtain a fresh preview."
+            )
+        if before_write is not None:
+            before_write()
+        value = self._request(
+            "PUT",
+            f"/servers/{expected_id.hex}",
+            json_body=self._server_payload(desired, include_id=False),
+        )
+        if not isinstance(value, dict):
+            raise ContextForgeError(
+                "gateway_invalid_response", "Virtual server response was invalid."
+            )
+        result = self._server_handle(value)
+        try:
+            matches = UUID(result.external_id) == expected_id and result.name == desired.name
+        except ValueError:
+            matches = False
+        if not matches:
+            raise ContextForgeError(
+                "gateway_identity_conflict", "Virtual server readback identity changed."
+            )
+        return result
+
+    def publish_rombuilder_production_server(
+        self,
+        desired: VirtualServerDesiredState,
+        *,
+        before_write: Callable[[], None],
+    ) -> VirtualServerHandle:
+        """Publish only ROMbuilder's deterministic production server identity."""
+        if (
+            desired.external_id != ROMBUILDER_PRODUCTION_SERVER_ID
+            or desired.name != ROMBUILDER_PRODUCTION_SERVER_NAME
+        ):
+            raise ContextForgeError(
+                "gateway_identity_conflict", "ROMbuilder server identity is not approved."
+            )
+        server_id = ROMBUILDER_PRODUCTION_SERVER_ID
+        server_name = ROMBUILDER_PRODUCTION_SERVER_NAME
+        current = self.registered_virtual_server(server_id, server_name)
+        if current is None:
+            before_write()
+            value = self._request(
+                "POST",
+                "/servers",
+                json_body={"server": self._server_payload(desired, include_id=True)},
+            )
+            if not isinstance(value, dict):
+                raise ContextForgeError(
+                    "gateway_invalid_response", "ROMbuilder server create was invalid."
+                )
+        else:
+            matches = (
+                current.associated_tool_ids == desired.associated_tool_ids
+                and current.associated_prompt_ids == desired.associated_prompt_ids
+                and current.visibility == desired.visibility
+            )
+            if not matches:
+                confirmed = self.registered_virtual_server(server_id, server_name)
+                if confirmed != current:
+                    self._withdraw_after_rombuilder_publication_mismatch()
+                before_write()
+                value = self._request(
+                    "PUT",
+                    f"/servers/{server_id.hex}",
+                    json_body=self._server_payload(desired, include_id=False),
+                )
+                if not isinstance(value, dict):
+                    raise ContextForgeError(
+                        "gateway_invalid_response", "ROMbuilder server update was invalid."
+                    )
+        current = self.registered_virtual_server(server_id, server_name)
+        if current is None:
+            raise ContextForgeError(
+                "gateway_identity_conflict", "ROMbuilder server readback was missing."
+            )
+        if (
+            current.associated_tool_ids != desired.associated_tool_ids
+            or current.associated_prompt_ids != desired.associated_prompt_ids
+            or current.visibility != desired.visibility
+        ):
+            self._withdraw_after_rombuilder_publication_mismatch()
+        if not current.enabled:
+            before_write()
+            self._request(
+                "POST",
+                f"/servers/{server_id.hex}/state",
+                params={"activate": "true"},
+            )
+        result = self.registered_virtual_server(server_id, server_name)
+        if (
+            result is None
+            or not result.enabled
+            or result.associated_tool_ids != desired.associated_tool_ids
+            or result.associated_prompt_ids != desired.associated_prompt_ids
+            or result.visibility != desired.visibility
+        ):
+            self._withdraw_after_rombuilder_publication_mismatch()
+        return result
+
+    def _withdraw_after_rombuilder_publication_mismatch(self) -> NoReturn:
+        try:
+            self.withdraw_rombuilder_production_server()
+        except ContextForgeError:
+            raise ContextForgeError(
+                "gateway_identity_conflict",
+                "ROMbuilder server mismatch and withdrawal did not verify.",
+            ) from None
+        raise ContextForgeError(
+            "gateway_identity_conflict", "ROMbuilder server readback did not match."
+        )
+
+    def withdraw_rombuilder_production_server(self) -> bool:
+        """Remove ROMbuilder's fixed production associations and disable its server.
+
+        Fence the complete operation, including both inventory reads, so transport
+        causes cannot escape through direct callers or publication cleanup.
+        """
+        try:
+            return self._withdraw_rombuilder_production_server()
+        except ContextForgeError:
+            raise ContextForgeError(
+                "gateway_identity_conflict", "ROMbuilder server withdrawal did not verify."
+            ) from None
+
+    def _withdraw_rombuilder_production_server(self) -> bool:
+        server_id = ROMBUILDER_PRODUCTION_SERVER_ID
+        server_name = ROMBUILDER_PRODUCTION_SERVER_NAME
+        current = self.registered_virtual_server(server_id, server_name)
+        if current is None:
+            return False
+
+        if current.associated_tool_ids or current.associated_prompt_ids:
+            try:
+                self._request(
+                    "PUT",
+                    f"/servers/{server_id.hex}",
+                    json_body={
+                        "name": server_name,
+                        "description": "ITWorx managed ROMbuilder production MCP server",
+                        "associated_tools": [],
+                        "associated_prompts": [],
+                        "visibility": current.visibility,
+                    },
+                )
+            except ContextForgeError:
+                # Attempt both restrictive operations; only exact final readback
+                # can establish success, including after an uncertain response.
+                pass
+        if current.enabled or current.associated_tool_ids or current.associated_prompt_ids:
+            try:
+                self._request(
+                    "POST",
+                    f"/servers/{server_id.hex}/state",
+                    params={"activate": "false"},
+                )
+            except ContextForgeError:
+                # Attempt both restrictive operations; only exact final readback
+                # can establish success, including after an uncertain response.
+                pass
+
+        result = self.registered_virtual_server(server_id, server_name)
+        if result is None:
+            return True
+        if (
+            not result.enabled
+            and not result.associated_tool_ids
+            and not result.associated_prompt_ids
+        ):
+            return True
+        # Do not include upstream error details in exceptions or logs.
+        raise ContextForgeError(
+            "gateway_identity_conflict", "ROMbuilder server withdrawal did not verify."
+        ) from None
+
+    def ensure_virtual_server(
+        self,
+        desired: VirtualServerDesiredState,
+        *,
+        inventory: Sequence[Any] | None = None,
+    ) -> VirtualServerHandle:
+        """Create or update one virtual server.
+
+        ``inventory`` is an earlier :meth:`server_inventory` result. Without it the
+        server list is read again, which is what a single ensure should do.
+        """
+        existing = self._find_server(desired, inventory)
         if existing is None:
             server_payload = self._server_payload(desired, include_id=True)
             value = self._request("POST", "/servers", json_body={"server": server_payload})

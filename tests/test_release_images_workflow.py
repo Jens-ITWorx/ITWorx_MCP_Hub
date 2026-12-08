@@ -48,7 +48,7 @@ def test_release_build_requires_successful_validation_and_exact_main_push() -> N
 
 def test_release_credentials_only_reach_the_bounded_producer() -> None:
     steps = release_job()["steps"]
-    assert len(steps) == 3
+    assert len(steps) == 5
     assert steps[0]["uses"] == CHECKOUT
     assert steps[0]["with"]["persist-credentials"] is False
     assert steps[0]["with"]["fetch-depth"] == 1
@@ -64,6 +64,12 @@ def test_release_credentials_only_reach_the_bounded_producer() -> None:
     assert "--prepare-security-bases" not in command
     assert '--run-id "$GITHUB_RUN_ID"' in command
     assert '--output "${RUNNER_TEMP}/hub-release-candidate-${GITHUB_SHA}"' in command
+    assert steps[3]["env"] == steps[1]["env"]
+    assert "--optional-rombuilder" in steps[3]["run"]
+    assert "set -euo pipefail" in steps[3]["run"]
+    assert "set -x" not in steps[3]["run"]
+    assert "env" not in steps[4] and "continue-on-error" not in steps[3]
+    assert "if" not in steps[3] and "if" not in steps[4]
 
 
 def test_release_artifact_is_pinned_uncompressed_and_cannot_overwrite() -> None:
@@ -73,6 +79,19 @@ def test_release_artifact_is_pinned_uncompressed_and_cannot_overwrite() -> None:
     assert upload["with"] == {
         "name": "hub-release-candidate-${{ github.sha }}",
         "path": "${{ runner.temp }}/hub-release-candidate-${{ github.sha }}/*",
+        "if-no-files-found": "error",
+        "retention-days": 90,
+        "compression-level": 0,
+        "overwrite": False,
+    }
+
+
+def test_optional_artifact_cannot_overwrite_or_substitute_core_artifact() -> None:
+    upload = release_job()["steps"][4]
+    assert upload["uses"] == UPLOAD
+    assert upload["with"] == {
+        "name": "hub-optional-release-candidate-rombuilder-${{ github.sha }}",
+        "path": "${{ runner.temp }}/hub-optional-release-candidate-rombuilder-${{ github.sha }}/*",
         "if-no-files-found": "error",
         "retention-days": 90,
         "compression-level": 0,

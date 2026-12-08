@@ -1,0 +1,42 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Build Cancel",
+    "slug": "rombuilder-build-cancel"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.build.cancel",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Request cancellation of one exact managed ROMbuilder build job.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "pattern": "^build_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}$"
+        }
+      },
+      "required": [
+        "job_id"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 20000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "logs",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

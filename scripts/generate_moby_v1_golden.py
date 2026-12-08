@@ -2,6 +2,7 @@
 
 No Hub normalizer code is imported. This installs nothing, builds no image and
 changes only the fixed test fixture. Go 1.27.2 is a local regeneration tool.
+Both fixed UTC and CET locations use Go's real time.Unix(0, 0) serialization.
 """
 
 from __future__ import annotations
@@ -157,6 +158,8 @@ Retries int `json:",omitempty"`
         if len(completed.stdout) > 100_000:
             raise ValueError("reference output exceeded its fixed bound")
         cases = json.loads(completed.stdout)
+        if not isinstance(cases, list) or len(cases) != len(inputs) * len(PINS) * 2:
+            raise ValueError("reference must cover both inputs, dialects and epoch locations")
     result = {
         "schema": "itworx.moby-v1-wire-golden/v1",
         "goVersion": "go1.27.2",
@@ -164,7 +167,9 @@ Retries int `json:",omitempty"`
         "sourceCommits": [pin[2] for pin in PINS],
         "cases": cases,
     }
-    FIXTURE.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    FIXTURE.write_text(
+        json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n"
+    )
     print(f"Generated {len(cases)} independent Go reference cases")
 
 

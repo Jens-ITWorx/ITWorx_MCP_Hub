@@ -4,11 +4,11 @@ set -Eeuo pipefail
 # Candidate-only mode emits a local SHA-scoped image and does not publish or deploy it.
 MODE="legacy"
 if [[ "$#" -gt 0 ]]; then
-  [[ "$#" -eq 1 && "$1" == "--release-candidate" ]] || {
-    echo "FATAL: supported mode is --release-candidate (or no arguments for legacy mode)" >&2
+  [[ "$#" -eq 1 && ( "$1" == "--release-candidate" || "$1" == "--controller-candidate" ) ]] || {
+    echo "FATAL: supported modes are --release-candidate, --controller-candidate, or no arguments" >&2
     exit 64
   }
-  MODE="release-candidate"
+  MODE="${1#--}"
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,7 +34,7 @@ source "$MANIFEST"
 : "${CONTEXTFORGE_MCP_SDK:?missing MCP SDK version}"
 : "${CONTEXTFORGE_LOCAL_IMAGE:?missing local output image}"
 
-if [[ "$MODE" == "release-candidate" ]]; then
+if [[ "$MODE" != "legacy" ]]; then
   [[ -f "$CANDIDATE_RECIPE" ]] || {
     echo "FATAL: the source-locked candidate recipe helper is missing" >&2
     exit 66
@@ -92,7 +92,7 @@ command -v git >/dev/null 2>&1 || { echo "FATAL: git is required" >&2; exit 69; 
 command -v docker >/dev/null 2>&1 || { echo "FATAL: docker is required" >&2; exit 69; }
 command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 is required" >&2; exit 69; }
 
-if [[ "$MODE" == "release-candidate" ]]; then
+if [[ "$MODE" != "legacy" ]]; then
   python3 - "$APPOPS_BUILD_DATE" <<'PY'
 from datetime import datetime
 import sys
@@ -107,7 +107,7 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 SRC="$TMP/contextforge"
-if [[ "$MODE" == "release-candidate" ]]; then
+if [[ "$MODE" != "legacy" ]]; then
   CANDIDATE_IMAGE="itworx-mcp-hub/contextforge-schema:${APPOPS_SOURCE_REVISION}"
   BASE_IMAGE="itworx-mcp-hub/contextforge-schema:${APPOPS_SOURCE_REVISION}-upstream"
   STAGED_IMAGE="itworx-mcp-hub/contextforge-schema:${APPOPS_SOURCE_REVISION}-staged"
@@ -161,11 +161,15 @@ SECURITY_REQUIREMENTS_SHA256="$(sha256_file "$SECURITY_REQUIREMENTS")"
 [[ "$CONTRACT_MCP_SDK" == "$CONTEXTFORGE_MCP_SDK" ]] || fail "contract MCP SDK disagrees with compatibility manifest"
 [[ "$CONTRACT_REQUIRED_SYMBOL" == "McpError" ]] || fail "unsupported required MCP symbol: $CONTRACT_REQUIRED_SYMBOL"
 
-if [[ "$MODE" == "release-candidate" ]]; then
-  [[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=all)" ]] || fail "Hub source checkout has changes"
-  [[ "$(git -C "$ROOT" rev-parse HEAD)" == "$APPOPS_SOURCE_REVISION" ]] || fail "checked-out Hub revision differs from frozen release metadata"
-  [[ "$(git -C "$ROOT" rev-parse 'HEAD^{tree}')" == "$APPOPS_SOURCE_TREE" ]] || fail "checked-out Hub source tree differs from frozen release metadata"
-  [[ "$(git -C "$ROOT" show -s --format=%ct HEAD)" == "$SOURCE_DATE_EPOCH" ]] || fail "source date epoch differs from frozen release metadata"
+if [[ "$MODE" != "legacy" ]]; then
+  if [[ "$MODE" == "controller-candidate" ]]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/scripts/controller_source_tree.py" "$APPOPS_SOURCE_TREE" >/dev/null || fail "frozen controller source differs from protected Git tree"
+  else
+    [[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=all)" ]] || fail "Hub source checkout has changes"
+    [[ "$(git -C "$ROOT" rev-parse HEAD)" == "$APPOPS_SOURCE_REVISION" ]] || fail "checked-out Hub revision differs from frozen release metadata"
+    [[ "$(git -C "$ROOT" rev-parse 'HEAD^{tree}')" == "$APPOPS_SOURCE_TREE" ]] || fail "checked-out Hub source tree differs from frozen release metadata"
+    [[ "$(git -C "$ROOT" show -s --format=%ct HEAD)" == "$SOURCE_DATE_EPOCH" ]] || fail "source date epoch differs from frozen release metadata"
+  fi
 
   ensure_candidate_tag_absent() {
     local image="$1"
@@ -210,7 +214,7 @@ echo "contract sha  : $CONTRACT_SHA256"
 
 echo
 echo "=== BUILD UPSTREAM SOURCE IMAGE ==="
-if [[ "$MODE" == "release-candidate" ]]; then
+if [[ "$MODE" != "legacy" ]]; then
   python3 "$CANDIDATE_RECIPE" prepare --source-dir "$SRC"
   BUILD_ARG_FILE="$TMP/contextforge-build-args.txt"
   python3 "$CANDIDATE_RECIPE" build-args > "$BUILD_ARG_FILE"
@@ -236,10 +240,10 @@ cp "$SECURITY_REQUIREMENTS" "$TMP/contextforge-security-requirements.txt"
 {
   echo "FROM $BASE_IMAGE"
   echo "USER root"
-  echo 'COPY contextforge-runtime-contract.json /opt/itworx/contextforge-runtime-contract.json'
+  echo 'COPY --chmod=0444 contextforge-runtime-contract.json /opt/itworx/contextforge-runtime-contract.json'
   echo 'COPY contextforge-entrypoint.sh /opt/itworx/contextforge-entrypoint.sh'
   echo 'COPY contextforge-runtime-contract.py /opt/itworx/contextforge-runtime-contract.py'
-  echo 'COPY contextforge-security-requirements.txt /opt/itworx/contextforge-security-requirements.txt'
+  echo 'COPY --chmod=0444 contextforge-security-requirements.txt /opt/itworx/contextforge-security-requirements.txt'
   echo 'RUN chmod 0555 /opt/itworx/contextforge-entrypoint.sh /opt/itworx/contextforge-runtime-contract.py'
   printf 'LABEL io.itworx.contextforge.contract-sha256="%s" \\\n' "$CONTRACT_SHA256"
   printf '      io.itworx.contextforge.entrypoint-sha256="%s" \\\n' "$ENTRYPOINT_SHA256"
@@ -248,7 +252,7 @@ cp "$SECURITY_REQUIREMENTS" "$TMP/contextforge-security-requirements.txt"
   printf '      io.itworx.contextforge.alembic-head="%s" \\\n' "$CONTEXTFORGE_ALEMBIC_HEAD"
   printf '      io.itworx.contextforge.mcp-sdk="%s"\n' "$CONTEXTFORGE_MCP_SDK"
   printf 'LABEL io.itworx.contextforge.security-requirements-sha256="%s"\n' "$SECURITY_REQUIREMENTS_SHA256"
-  if [[ "$MODE" == "release-candidate" ]]; then
+  if [[ "$MODE" != "legacy" ]]; then
     printf 'LABEL org.opencontainers.image.source="https://gitea.example.com/jens/itworx-mcp-hub" \\\n'
     printf '      org.opencontainers.image.revision="%s" \\\n' "$APPOPS_SOURCE_REVISION"
     printf '      org.opencontainers.image.source-tree="%s" \\\n' "$APPOPS_SOURCE_TREE"
@@ -256,7 +260,7 @@ cp "$SECURITY_REQUIREMENTS" "$TMP/contextforge-security-requirements.txt"
     printf '      org.opencontainers.image.source-date-epoch="%s" \\\n' "$SOURCE_DATE_EPOCH"
     printf '      org.opencontainers.image.created="%s"\n' "$APPOPS_BUILD_DATE"
   fi
-  if [[ "$MODE" == "release-candidate" ]]; then
+  if [[ "$MODE" != "legacy" ]]; then
     echo 'RUN /app/.venv/bin/python -c "import importlib.metadata as md; import importlib.util; from mcp import McpError; assert md.version(\"mcp\") == \"1.30.0\"; assert md.version(\"PyJWT\") == \"2.15.0\"; assert md.version(\"urllib3\") == \"2.8.0\"; assert all(importlib.util.find_spec(name) is None for name in (\"pip\", \"setuptools\", \"wheel\", \"uv\"))"'
   else
     printf 'RUN /app/.venv/bin/python -m pip install --no-cache-dir --upgrade %q \\\n' "$MCP_REQUIREMENT"
@@ -299,7 +303,7 @@ label_value() {
 [[ "$(label_value io.itworx.contextforge.alembic-head)" == "$CONTEXTFORGE_ALEMBIC_HEAD" ]] || fail "Alembic label mismatch"
 [[ "$(label_value io.itworx.contextforge.mcp-sdk)" == "$CONTEXTFORGE_MCP_SDK" ]] || fail "MCP SDK label mismatch"
 [[ "$(label_value io.itworx.contextforge.security-requirements-sha256)" == "$SECURITY_REQUIREMENTS_SHA256" ]] || fail "security requirements label mismatch"
-if [[ "$MODE" == "release-candidate" ]]; then
+if [[ "$MODE" != "legacy" ]]; then
   [[ "$(label_value org.opencontainers.image.source)" == "https://gitea.example.com/jens/itworx-mcp-hub" ]] || fail "OCI source label mismatch"
   [[ "$(label_value org.opencontainers.image.revision)" == "$APPOPS_SOURCE_REVISION" ]] || fail "OCI revision label mismatch"
   [[ "$(label_value org.opencontainers.image.source-tree)" == "$APPOPS_SOURCE_TREE" ]] || fail "OCI source tree label mismatch"
@@ -312,7 +316,7 @@ echo "MCP SDK      : $CONTEXTFORGE_MCP_SDK"
 echo "Alembic head : $IMAGE_HEAD"
 echo "Contract SHA : $CONTRACT_SHA256"
 
-if [[ "$MODE" == "release-candidate" ]]; then
+if [[ "$MODE" != "legacy" ]]; then
   # Recheck immediately before publishing. There is intentionally no cleanup or
   # retagging of any static compatibility image in candidate mode.
   ensure_candidate_tag_absent "$CANDIDATE_IMAGE"
@@ -323,7 +327,7 @@ fi
 
 echo
 echo "======================================================"
-if [[ "$MODE" == "release-candidate" ]]; then
+if [[ "$MODE" != "legacy" ]]; then
   echo " CANDIDATE IMAGE BUILT AND VERIFIED (NOT APPROVED OR DEPLOYED)"
 else
   echo " SUCCESS: CONTEXTFORGE COMPATIBILITY IMAGE VERIFIED"
@@ -332,7 +336,7 @@ echo " source commit : $CONTEXTFORGE_UPSTREAM_COMMIT"
 echo " Alembic head  : $CONTEXTFORGE_ALEMBIC_HEAD"
 echo " MCP SDK       : $CONTEXTFORGE_MCP_SDK"
 echo " contract SHA  : $CONTRACT_SHA256"
-if [[ "$MODE" == "release-candidate" ]]; then
+if [[ "$MODE" != "legacy" ]]; then
   echo " candidate tag : $CANDIDATE_IMAGE"
 else
   echo " local image   : $CONTEXTFORGE_LOCAL_IMAGE"

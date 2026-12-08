@@ -1,0 +1,267 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Trainer Proposal",
+    "slug": "rombuilder-authoring-trainer-propose"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.authoring.trainer.propose",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Create one unapproved typed trainer draft through ROMbuilder semantic validation. Source paths, shell/build controls and force semantics are not caller-controlled.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "additionalProperties": false,
+          "properties": {
+            "changeType": {
+              "$ref": "#/$defs/ChangeType"
+            },
+            "title": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "summary": {
+              "$ref": "#/$defs/OptionalText"
+            },
+            "regionId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "mapId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "targetId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "before": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TrainerRecord"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "updates": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TrainerRecord"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "changeType",
+            "title",
+            "regionId",
+            "mapId",
+            "targetId"
+          ],
+          "title": "TrainerAuthoringRequest",
+          "type": "object"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "$defs": {
+        "BoundedText": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ChangeType": {
+          "enum": [
+            "add",
+            "update",
+            "move",
+            "delete"
+          ],
+          "type": "string"
+        },
+        "Coordinate": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "NonNegative": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "OptionalText": {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "TrainerLevel": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "TrainerPartyMember": {
+          "additionalProperties": false,
+          "properties": {
+            "species": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "level": {
+              "$ref": "#/$defs/TrainerLevel"
+            },
+            "moves": {
+              "items": {
+                "$ref": "#/$defs/BoundedText"
+              },
+              "maxItems": 4,
+              "title": "Moves",
+              "type": "array"
+            },
+            "heldItem": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "ability": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "nature": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "gender": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "form": {
+              "$ref": "#/$defs/BoundedText"
+            }
+          },
+          "required": [
+            "species",
+            "level"
+          ],
+          "title": "TrainerPartyMember",
+          "type": "object"
+        },
+        "TrainerRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "localId": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "x": {
+              "$ref": "#/$defs/Coordinate"
+            },
+            "y": {
+              "$ref": "#/$defs/Coordinate"
+            },
+            "sprite": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "movementType": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "facing": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "scriptLabel": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "visibilityFlag": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "trainerClass": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "trainerClassId": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "trainerName": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "trainerId": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "party": {
+              "items": {
+                "$ref": "#/$defs/TrainerPartyMember"
+              },
+              "maxItems": 6,
+              "minItems": 1,
+              "title": "Party",
+              "type": "array"
+            },
+            "partyFlags": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "encounterMusic": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "gender": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "trainerPicId": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "battleItems": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "doubleBattle": {
+              "title": "Doublebattle",
+              "type": "boolean"
+            },
+            "aiFlags": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "defeatFlag": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "reward": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "rewardMultiplier": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "acknowledgeSharedReward": {
+              "title": "Acknowledgesharedreward",
+              "type": "boolean"
+            },
+            "sightRange": {
+              "$ref": "#/$defs/NonNegative"
+            },
+            "preBattleDialogue": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "postBattleDialogue": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "rematchBehavior": {
+              "$ref": "#/$defs/BoundedText"
+            }
+          },
+          "title": "TrainerRecord",
+          "type": "object"
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 20000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

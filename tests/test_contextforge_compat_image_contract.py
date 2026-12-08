@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tomllib
@@ -106,6 +107,70 @@ def test_contextforge_compat_builder_guards_source_and_runtime() -> None:
         assert label in script
     assert "docker image inspect -f" in script
     assert 'docker tag "$STAGED_IMAGE" "$CONTEXTFORGE_LOCAL_IMAGE"' in script
+
+
+def test_generated_compat_layer_preserves_readable_public_inputs_and_runtime_user() -> None:
+    git_bash = Path("C:/Program Files/Git/bin/bash.exe")
+    shell = str(git_bash) if os.name == "nt" and git_bash.is_file() else shutil.which("bash")
+    if shell is None:
+        pytest.skip("the actual recipe emitter requires Bash")
+    script = BUILDER.read_text(encoding="utf-8")
+    start = script.index('{\n  echo "FROM $BASE_IMAGE"\n')
+    end = script.index('} > "$LAYER"', start)
+    # Execute only the real echo/printf emitter. No Git, Docker, network, secret
+    # access or build RUN instruction executes in this host-side fixture.
+    emitter = script[start:end] + "}\n"
+    variables = {
+        name: "fixture"
+        for name in (
+            "CONTRACT_SHA256",
+            "ENTRYPOINT_SHA256",
+            "VERIFIER_SHA256",
+            "SECURITY_REQUIREMENTS_SHA256",
+            "CONTEXTFORGE_UPSTREAM_COMMIT",
+            "CONTEXTFORGE_ALEMBIC_HEAD",
+            "CONTEXTFORGE_MCP_SDK",
+            "APPOPS_SOURCE_REVISION",
+            "APPOPS_SOURCE_TREE",
+            "APPOPS_BUILD_ID",
+            "SOURCE_DATE_EPOCH",
+            "APPOPS_BUILD_DATE",
+        )
+    }
+    result = subprocess.run(  # noqa: S603 - fixed tracked emitter, inert fixture values
+        [shell, "-s"],
+        input="set -eu\n" + emitter,
+        text=True,
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+            **variables,
+            "MODE": "controller-candidate",
+            "BASE_USER": "10001:10001",
+            "BASE_IMAGE": "fixture-contextforge:exact",
+        },
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    copies = [shlex.split(line) for line in lines if line.startswith("COPY ")]
+    assert {row[-2] for row in copies} == {
+        "contextforge-runtime-contract.json",
+        "contextforge-entrypoint.sh",
+        "contextforge-runtime-contract.py",
+        "contextforge-security-requirements.txt",
+    }
+    public_inputs = {"contextforge-runtime-contract.json", "contextforge-security-requirements.txt"}
+    for row in copies:
+        if row[-2] in public_inputs:
+            assert "--chmod=0444" in row
+    assert lines[-1] == "USER 10001:10001"
+    assert (
+        "RUN chmod 0555 /opt/itworx/contextforge-entrypoint.sh /opt/itworx/contextforge-runtime-contract.py"
+        in lines
+    )
 
 
 def test_contextforge_security_wheels_match_the_reviewed_hub_lock() -> None:
@@ -454,8 +519,7 @@ def test_candidate_mode_uses_only_revision_scoped_tags_and_frozen_oci_metadata(
     assert "--platform linux/amd64" in candidate_build
     assert (
         "UBI_BASE=gitea.example.com/jens/itworx-mcp-hub/contextforge-os-builder@"
-        "sha256:e23a733abd28376eb3328676a3ab1e6d153122228110de0c881bb5f3c38a4483"
-        in candidate_build
+        "sha256:e23a733abd28376eb3328676a3ab1e6d153122228110de0c881bb5f3c38a4483" in candidate_build
     )
     assert (
         "NODEJS_IMAGE=registry.access.redhat.com/ubi10/nodejs-24@sha256:0f110e686"
@@ -463,13 +527,11 @@ def test_candidate_mode_uses_only_revision_scoped_tags_and_frozen_oci_metadata(
     )
     assert (
         "UBI_MINIMAL=gitea.example.com/jens/itworx-mcp-hub/contextforge-os-runtime@"
-        "sha256:9b23d8152f253b10e47ce077bb9c5f8c3c370f3e0d5533f8a4a0e986ff176236"
-        in candidate_build
+        "sha256:9b23d8152f253b10e47ce077bb9c5f8c3c370f3e0d5533f8a4a0e986ff176236" in candidate_build
     )
     assert (
         "WHEELS_REF=gitea.example.com/jens/itworx-mcp-hub/contextforge-os-runtime@"
-        "sha256:9b23d8152f253b10e47ce077bb9c5f8c3c370f3e0d5533f8a4a0e986ff176236"
-        in candidate_build
+        "sha256:9b23d8152f253b10e47ce077bb9c5f8c3c370f3e0d5533f8a4a0e986ff176236" in candidate_build
     )
     assert "ENABLE_RUST=false" in candidate_build
     assert "ENABLE_RUST_MCP_RMCP=false" in candidate_build

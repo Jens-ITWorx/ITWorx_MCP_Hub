@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
 
+import anyio
 import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -993,6 +994,78 @@ class DataplaneRouterTests(unittest.TestCase):
 
         asyncio.run(cancel_after_first_chunk())
         self.assertTrue(response.is_closed)
+
+    def test_stream_cancellation_still_writes_the_audit_record(self) -> None:
+        audit = InMemoryAuditLog()
+        governance = Governance(
+            PolicyEngine(
+                (
+                    PolicyRule(
+                        slug="allow-all",
+                        priority=10,
+                        description="Allow every request for this fixture.",
+                        match={},
+                        decision=Decision.ALLOW,
+                    ),
+                )
+            ),
+            audit,
+        )
+        context = governance.context(
+            workspace="itworx",
+            project="ludarium",
+            environment="prod",
+            principal="svc-ludarium",
+            client_id=self.client_id,
+            binding_present=True,
+            client_enabled=True,
+            tool="mcp.request",
+            connector="dataplane-router",
+            risk_class="R1",
+            arguments={},
+            resource_type="mcp-request",
+            environment_classification="production",
+            trace_id="trace-cancel-audit",
+        )
+        trace, started_at = governance.begin(context)
+        before = len(audit.events)
+        response = httpx.Response(
+            200,
+            content=b"chunk",
+            request=httpx.Request("GET", "https://gateway.invalid/registered"),
+        )
+
+        async def cancel_after_first_chunk() -> None:
+            stream = self.proxy._response_stream(
+                response,
+                trace_id="trace-cancel-audit",
+                record=record(self.client_id),
+                principal=principal(self.client_id),
+                protocol_revision="2026-07-28",
+                method="GET",
+                request_bytes=0,
+                request_id=None,
+                mcp_method=None,
+                mcp_name=None,
+                started=time.monotonic(),
+                governance=governance,
+                governance_context=context,
+                governance_trace=trace,
+                governance_started=started_at,
+            )
+            # Starlette cancels the response task's scope when the client goes away.
+            with anyio.CancelScope() as scope:
+                await stream.__anext__()
+                scope.cancel()
+                try:
+                    await anyio.sleep(1)
+                finally:
+                    await stream.aclose()
+
+        anyio.run(cancel_after_first_chunk)
+        self.assertTrue(response.is_closed)
+        self.assertEqual(len(audit.events), before + 1)
+        self.assertEqual(audit.events[-1].trace_id, "trace-cancel-audit")
 
     def test_sqlalchemy_source_projects_only_enabled_bound_hub_state(self) -> None:
         from services.control_api.persistence.dataplane_source import SqlAlchemyAliasSource

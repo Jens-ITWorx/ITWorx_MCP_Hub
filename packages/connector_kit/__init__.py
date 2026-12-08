@@ -17,6 +17,8 @@ from .gitea import (
     RegisteredRepository,
     StaticTokenProvider,
     decode_file_payload,
+    decode_file_window,
+    latest_commit_status,
 )
 from .gitea_resilient import GiteaClient
 from .mobilityops import (
@@ -36,6 +38,9 @@ from .redaction import (
     safe_content,
     safe_snippet,
 )
+from .rombuilder import FileTokenProvider as ROMbuilderFileTokenProvider
+from .rombuilder import ROMbuilderClient, ROMbuilderError, ROMbuilderSettings
+from .rombuilder import StaticTokenProvider as ROMbuilderStaticTokenProvider
 
 __all__ = [
     "ConnectorContext",
@@ -77,6 +82,8 @@ __all__ = [
     "RegisteredRepository",
     "StaticTokenProvider",
     "decode_file_payload",
+    "decode_file_window",
+    "latest_commit_status",
     "MobilityOpsClient",
     "MobilityOpsError",
     "MobilityOpsFileTokenProvider",
@@ -84,6 +91,11 @@ __all__ = [
     "MobilityOpsStaticTokenProvider",
     "KNOWLEDGE_LOCALES",
     "DEFAULT_KNOWLEDGE_LOCALE",
+    "ROMbuilderClient",
+    "ROMbuilderError",
+    "ROMbuilderFileTokenProvider",
+    "ROMbuilderSettings",
+    "ROMbuilderStaticTokenProvider",
 ]
 
 from .knowledge import (

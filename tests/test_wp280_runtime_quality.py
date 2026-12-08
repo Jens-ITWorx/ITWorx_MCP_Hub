@@ -47,8 +47,8 @@ def test_all_python_runtime_images_apply_the_exact_security_layer() -> None:
     installer = (ROOT / "infrastructure" / "images" / "install-base-security-updates.sh").read_text(
         encoding="utf-8"
     )
-    assert "2.41.5-0+deb13u1" in installer
-    assert "1:4.16.0-2+really2.41.5-0+deb13u1" in installer
+    assert "3.24.2" in installer
+    assert "apt-get" not in installer
     assert "apt-get upgrade" not in installer
     assert "apt-get dist-upgrade" not in installer
     for dockerfile in (
@@ -57,27 +57,43 @@ def test_all_python_runtime_images_apply_the_exact_security_layer() -> None:
         ROOT / "infrastructure" / "images" / "observability" / "Dockerfile",
     ):
         content = dockerfile.read_text(encoding="utf-8")
+        assert (
+            "FROM python:3.13.16-alpine3.24@sha256:"
+            "2d9aefe2fef018a7eb2c13064c89c71929800fd2e5dccdbf52ea5da5bb8d929a"
+        ) in content
         assert "COPY infrastructure/images/install-base-security-updates.sh" in content
         assert "RUN sh /tmp/install-base-security-updates.sh" in content
+        assert "RUN sh /tmp/remove-runtime-installers.sh" in content
+        assert "USER 1000" in content
+        # CVE-2026-85091 and CVE-2026-107891: the fixed zlib and musl-utils are
+        # installed as root and verified.
+        floor = "apk add --no-cache --upgrade 'zlib>=1.3.2-r1' 'musl-utils>=1.2.6-r3'"
+        assert floor in content
+        assert content.index(floor) < content.index("\nUSER ")
+        assert "apk info --exists 'zlib>=1.3.2-r1'" in content
+        assert "apk info --exists 'musl-utils>=1.2.6-r3'" in content
 
 
 def test_base_security_layer_pins_and_verifies_staging_fixed_versions() -> None:
     installer = (ROOT / "infrastructure" / "images" / "install-base-security-updates.sh").read_text(
         encoding="utf-8"
     )
-    fixed_packages = {
-        "gzip": ("gzip", "1.13-1+deb13u1"),
-        "libpcre2-8-0": ("pcre2", "10.46-1~deb13u3"),
-        "libsqlite3-0": ("sqlite3", "3.46.1-7+deb13u2"),
-        "libssl3t64": ("openssl", "3.5.7-1~deb13u3"),
-        "openssl": ("openssl", "3.5.7-1~deb13u3"),
-        "openssl-provider-legacy": ("openssl", "3.5.7-1~deb13u3"),
-        "perl-base": ("perl_base", "5.40.1-6+deb13u1"),
-    }
-    for package, (variable, version) in fixed_packages.items():
-        assert f"{variable}_version='{version}'" in installer
-        assert f'"{package}=${{{variable}_version}}"' in installer
-        assert f'assert_package_version "{package}" "${{{variable}_version}}"' in installer
+    for package, version in {
+        "libssl3": "3.5.9-r0",
+        "libcrypto3": "3.5.9-r0",
+        "libuuid": "2.42.3-r1",
+        "libncursesw": "6.6_p20260516-r0",
+        "sqlite-libs": "3.53.4-r0",
+        "musl": "1.2.6-r2",
+    }.items():
+        assert f'assert_package_version "{package}" "{version}"' in installer
+    assert "apk add" not in installer
+    assert "apk upgrade" not in installer
+    cleanup = (ROOT / "infrastructure/images/remove-runtime-installers.sh").read_text()
+    assert "uninstall --yes uv pip" in cleanup
+    assert "rm -rf /usr/local/lib/python3.13/ensurepip" in cleanup
+    assert "find_spec" in cleanup
+    assert "/lib/apk/db" not in cleanup
 
 
 def test_gitea_list_envelope_projects_to_the_registered_contract() -> None:

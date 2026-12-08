@@ -1,7 +1,7 @@
 {
   "schema": "itworx.moby-v1-wire-golden/v1",
   "goVersion": "go1.27.2",
-  "referenceMainSha256": "b700de1bf2e0d9414c388e9d4b61850e53dfe08a90497f592f45caff71eebbdd",
+  "referenceMainSha256": "a042a324f4b3b7ed51eb331164fd8cadc08c4b74e3dd22b1e99460567ec89a06",
   "sourceCommits": [
     "89c5e8fd66634b6128fc4c0e6f1236e2540e46e0",
     "5834c866f83c0bae2d0be28f38b92f32cd07ca38"
@@ -9,6 +9,7 @@
   "cases": [
     {
       "dialect": "onbuild_null",
+      "epochCreated": "1970-01-01T00:00:00Z",
       "config": {
         "architecture": "amd64",
         "os": "linux",
@@ -64,6 +65,7 @@
     },
     {
       "dialect": "onbuild_omitempty",
+      "epochCreated": "1970-01-01T00:00:00Z",
       "config": {
         "architecture": "amd64",
         "os": "linux",
@@ -119,6 +121,7 @@
     },
     {
       "dialect": "onbuild_null",
+      "epochCreated": "1970-01-01T00:00:00Z",
       "config": {
         "architecture": "amd64",
         "os": "linux",
@@ -141,6 +144,165 @@
     },
     {
       "dialect": "onbuild_omitempty",
+      "epochCreated": "1970-01-01T00:00:00Z",
+      "config": {
+        "architecture": "amd64",
+        "os": "linux",
+        "config": {
+          "User": "10001:10001"
+        },
+        "rootfs": {
+          "type": "layers",
+          "diff_ids": [
+            "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          ]
+        }
+      },
+      "blobs": [
+        {
+          "name": "blobs/sha256/466fa2f08fccd0fcd2e8debbdd88466c6a4e3e1d5d53df5f02abe0c96afe8cfb",
+          "payloadBase64": "eyJpZCI6ImIyYmMzM2I4MjJlYTYyYjI2ZGZlZjViZDUxYWU2Yjc0NDI5Y2JjYjY3OWEwMmE3ZDUwNzEzZDdhZTlmOTQxNTciLCJjcmVhdGVkIjpudWxsLCJjb250YWluZXJfY29uZmlnIjp7Ikhvc3RuYW1lIjoiIiwiRG9tYWlubmFtZSI6IiIsIlVzZXIiOiIiLCJBdHRhY2hTdGRpbiI6ZmFsc2UsIkF0dGFjaFN0ZG91dCI6ZmFsc2UsIkF0dGFjaFN0ZGVyciI6ZmFsc2UsIlR0eSI6ZmFsc2UsIk9wZW5TdGRpbiI6ZmFsc2UsIlN0ZGluT25jZSI6ZmFsc2UsIkVudiI6bnVsbCwiQ21kIjpudWxsLCJJbWFnZSI6IiIsIlZvbHVtZXMiOm51bGwsIldvcmtpbmdEaXIiOiIiLCJFbnRyeXBvaW50IjpudWxsLCJMYWJlbHMiOm51bGx9LCJjb25maWciOnsiSG9zdG5hbWUiOiIiLCJEb21haW5uYW1lIjoiIiwiVXNlciI6IjEwMDAxOjEwMDAxIiwiQXR0YWNoU3RkaW4iOmZhbHNlLCJBdHRhY2hTdGRvdXQiOmZhbHNlLCJBdHRhY2hTdGRlcnIiOmZhbHNlLCJUdHkiOmZhbHNlLCJPcGVuU3RkaW4iOmZhbHNlLCJTdGRpbk9uY2UiOmZhbHNlLCJFbnYiOm51bGwsIkNtZCI6bnVsbCwiSW1hZ2UiOiIiLCJWb2x1bWVzIjpudWxsLCJXb3JraW5nRGlyIjoiIiwiRW50cnlwb2ludCI6bnVsbCwiTGFiZWxzIjpudWxsfSwiYXJjaGl0ZWN0dXJlIjoiYW1kNjQiLCJvcyI6ImxpbnV4In0="
+        }
+      ]
+    },
+    {
+      "dialect": "onbuild_null",
+      "epochCreated": "1970-01-01T01:00:00+01:00",
+      "config": {
+        "architecture": "amd64",
+        "os": "linux",
+        "created": "2026-10-14T00:01:02.123456789Z",
+        "container_config": {
+          "User": "constructor",
+          "Cmd": [
+            "µ<&>  "
+          ],
+          "Labels": {
+            "z": "last",
+            "a": "first"
+          },
+          "StopTimeout": 0
+        },
+        "config": {
+          "User": "10001:10001",
+          "Cmd": [
+            "reference"
+          ],
+          "Labels": {
+            "z": "µ<&>  ",
+            "a": "first"
+          },
+          "StopTimeout": 0,
+          "Healthcheck": {
+            "Test": [
+              "CMD",
+              "true"
+            ],
+            "Interval": 30000000000,
+            "Retries": 2
+          }
+        },
+        "rootfs": {
+          "type": "layers",
+          "diff_ids": [
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ]
+        }
+      },
+      "blobs": [
+        {
+          "name": "blobs/sha256/590b2caa42509c88b0ab87ca4ef53a87ca0b35ac0293512ed44737d744d8882b",
+          "payloadBase64": "eyJpZCI6ImFjZmIzZmRkY2NmNWI2NjRhNjM4MGVlNTE2ZWI3ZDViNjJmMTFlODJkOWZhMzlkM2I0ZDBlZThkNTdlNjdmMWQiLCJjcmVhdGVkIjoiMTk3MC0wMS0wMVQwMTowMDowMCswMTowMCIsImNvbnRhaW5lcl9jb25maWciOnsiSG9zdG5hbWUiOiIiLCJEb21haW5uYW1lIjoiIiwiVXNlciI6IiIsIkF0dGFjaFN0ZGluIjpmYWxzZSwiQXR0YWNoU3Rkb3V0IjpmYWxzZSwiQXR0YWNoU3RkZXJyIjpmYWxzZSwiVHR5IjpmYWxzZSwiT3BlblN0ZGluIjpmYWxzZSwiU3RkaW5PbmNlIjpmYWxzZSwiRW52IjpudWxsLCJDbWQiOm51bGwsIkltYWdlIjoiIiwiVm9sdW1lcyI6bnVsbCwiV29ya2luZ0RpciI6IiIsIkVudHJ5cG9pbnQiOm51bGwsIk9uQnVpbGQiOm51bGwsIkxhYmVscyI6bnVsbH0sIm9zIjoibGludXgifQ=="
+        },
+        {
+          "name": "blobs/sha256/1cb0a4817f002c99e16e52206c930df78844c35a24ec6257c808cc95a454e9cb",
+          "payloadBase64": "eyJpZCI6IjUxZjM0ZjE4YjYzOWQ1YWNmOTM4NmYzMTRjODE3ZjE2NjVhYjVhNGFjZTYwOWQ1ZDQ3N2Y3ZmRlZDdlYTkzMWYiLCJwYXJlbnQiOiJhY2ZiM2ZkZGNjZjViNjY0YTYzODBlZTUxNmViN2Q1YjYyZjExZTgyZDlmYTM5ZDNiNGQwZWU4ZDU3ZTY3ZjFkIiwiY3JlYXRlZCI6IjIwMjYtMTAtMTRUMDA6MDE6MDIuMTIzNDU2Nzg5WiIsImNvbnRhaW5lcl9jb25maWciOnsiSG9zdG5hbWUiOiIiLCJEb21haW5uYW1lIjoiIiwiVXNlciI6ImNvbnN0cnVjdG9yIiwiQXR0YWNoU3RkaW4iOmZhbHNlLCJBdHRhY2hTdGRvdXQiOmZhbHNlLCJBdHRhY2hTdGRlcnIiOmZhbHNlLCJUdHkiOmZhbHNlLCJPcGVuU3RkaW4iOmZhbHNlLCJTdGRpbk9uY2UiOmZhbHNlLCJFbnYiOm51bGwsIkNtZCI6WyLCtVx1MDAzY1x1MDAyNlx1MDAzZVx1MjAyOFx1MjAyOSJdLCJJbWFnZSI6IiIsIlZvbHVtZXMiOm51bGwsIldvcmtpbmdEaXIiOiIiLCJFbnRyeXBvaW50IjpudWxsLCJPbkJ1aWxkIjpudWxsLCJMYWJlbHMiOnsiYSI6ImZpcnN0IiwieiI6Imxhc3QifSwiU3RvcFRpbWVvdXQiOjB9LCJjb25maWciOnsiSG9zdG5hbWUiOiIiLCJEb21haW5uYW1lIjoiIiwiVXNlciI6IjEwMDAxOjEwMDAxIiwiQXR0YWNoU3RkaW4iOmZhbHNlLCJBdHRhY2hTdGRvdXQiOmZhbHNlLCJBdHRhY2hTdGRlcnIiOmZhbHNlLCJUdHkiOmZhbHNlLCJPcGVuU3RkaW4iOmZhbHNlLCJTdGRpbk9uY2UiOmZhbHNlLCJFbnYiOm51bGwsIkNtZCI6WyJyZWZlcmVuY2UiXSwiSGVhbHRoY2hlY2siOnsiVGVzdCI6WyJDTUQiLCJ0cnVlIl0sIkludGVydmFsIjozMDAwMDAwMDAwMCwiUmV0cmllcyI6Mn0sIkltYWdlIjoiIiwiVm9sdW1lcyI6bnVsbCwiV29ya2luZ0RpciI6IiIsIkVudHJ5cG9pbnQiOm51bGwsIk9uQnVpbGQiOm51bGwsIkxhYmVscyI6eyJhIjoiZmlyc3QiLCJ6IjoiwrVcdTAwM2NcdTAwMjZcdTAwM2VcdTIwMjhcdTIwMjkifSwiU3RvcFRpbWVvdXQiOjB9LCJhcmNoaXRlY3R1cmUiOiJhbWQ2NCIsIm9zIjoibGludXgifQ=="
+        }
+      ]
+    },
+    {
+      "dialect": "onbuild_omitempty",
+      "epochCreated": "1970-01-01T01:00:00+01:00",
+      "config": {
+        "architecture": "amd64",
+        "os": "linux",
+        "created": "2026-10-14T00:01:02.123456789Z",
+        "container_config": {
+          "User": "constructor",
+          "Cmd": [
+            "µ<&>  "
+          ],
+          "Labels": {
+            "z": "last",
+            "a": "first"
+          },
+          "StopTimeout": 0
+        },
+        "config": {
+          "User": "10001:10001",
+          "Cmd": [
+            "reference"
+          ],
+          "Labels": {
+            "z": "µ<&>  ",
+            "a": "first"
+          },
+          "StopTimeout": 0,
+          "Healthcheck": {
+            "Test": [
+              "CMD",
+              "true"
+            ],
+            "Interval": 30000000000,
+            "Retries": 2
+          }
+        },
+        "rootfs": {
+          "type": "layers",
+          "diff_ids": [
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ]
+        }
+      },
+      "blobs": [
+        {
+          "name": "blobs/sha256/f44f43f4458025e600d4a65e646f18155829ff98f84e3b633226c8bd2fd53989",
+          "payloadBase64": "eyJpZCI6IjNiYWY0N2ZmN2E4ZmNkNDFlZTcwMzI3NzU0YmI0MDcyOWVlMzcxZDg0YWZhZGNlNDViY2JmNDFlZWM1NjdmNmMiLCJjcmVhdGVkIjoiMTk3MC0wMS0wMVQwMTowMDowMCswMTowMCIsImNvbnRhaW5lcl9jb25maWciOnsiSG9zdG5hbWUiOiIiLCJEb21haW5uYW1lIjoiIiwiVXNlciI6IiIsIkF0dGFjaFN0ZGluIjpmYWxzZSwiQXR0YWNoU3Rkb3V0IjpmYWxzZSwiQXR0YWNoU3RkZXJyIjpmYWxzZSwiVHR5IjpmYWxzZSwiT3BlblN0ZGluIjpmYWxzZSwiU3RkaW5PbmNlIjpmYWxzZSwiRW52IjpudWxsLCJDbWQiOm51bGwsIkltYWdlIjoiIiwiVm9sdW1lcyI6bnVsbCwiV29ya2luZ0RpciI6IiIsIkVudHJ5cG9pbnQiOm51bGwsIkxhYmVscyI6bnVsbH0sIm9zIjoibGludXgifQ=="
+        },
+        {
+          "name": "blobs/sha256/093613d5fbd46e4dd193eb3a302d19238ebde0322c9b59da7a24dee341a98fa2",
+          "payloadBase64": "eyJpZCI6Ijg2OTdlMjQ0ZTJkNDdjN2Q4MDBkNzMwYmJmMzEwMmQyNjc0MGMzYWFjZjk1MTMwYjNjZjAwMGYzNTQ2NjRiMTUiLCJwYXJlbnQiOiIzYmFmNDdmZjdhOGZjZDQxZWU3MDMyNzc1NGJiNDA3MjllZTM3MWQ4NGFmYWRjZTQ1YmNiZjQxZWVjNTY3ZjZjIiwiY3JlYXRlZCI6IjIwMjYtMTAtMTRUMDA6MDE6MDIuMTIzNDU2Nzg5WiIsImNvbnRhaW5lcl9jb25maWciOnsiSG9zdG5hbWUiOiIiLCJEb21haW5uYW1lIjoiIiwiVXNlciI6ImNvbnN0cnVjdG9yIiwiQXR0YWNoU3RkaW4iOmZhbHNlLCJBdHRhY2hTdGRvdXQiOmZhbHNlLCJBdHRhY2hTdGRlcnIiOmZhbHNlLCJUdHkiOmZhbHNlLCJPcGVuU3RkaW4iOmZhbHNlLCJTdGRpbk9uY2UiOmZhbHNlLCJFbnYiOm51bGwsIkNtZCI6WyLCtVx1MDAzY1x1MDAyNlx1MDAzZVx1MjAyOFx1MjAyOSJdLCJJbWFnZSI6IiIsIlZvbHVtZXMiOm51bGwsIldvcmtpbmdEaXIiOiIiLCJFbnRyeXBvaW50IjpudWxsLCJMYWJlbHMiOnsiYSI6ImZpcnN0IiwieiI6Imxhc3QifSwiU3RvcFRpbWVvdXQiOjB9LCJjb25maWciOnsiSG9zdG5hbWUiOiIiLCJEb21haW5uYW1lIjoiIiwiVXNlciI6IjEwMDAxOjEwMDAxIiwiQXR0YWNoU3RkaW4iOmZhbHNlLCJBdHRhY2hTdGRvdXQiOmZhbHNlLCJBdHRhY2hTdGRlcnIiOmZhbHNlLCJUdHkiOmZhbHNlLCJPcGVuU3RkaW4iOmZhbHNlLCJTdGRpbk9uY2UiOmZhbHNlLCJFbnYiOm51bGwsIkNtZCI6WyJyZWZlcmVuY2UiXSwiSGVhbHRoY2hlY2siOnsiVGVzdCI6WyJDTUQiLCJ0cnVlIl0sIkludGVydmFsIjozMDAwMDAwMDAwMCwiUmV0cmllcyI6Mn0sIkltYWdlIjoiIiwiVm9sdW1lcyI6bnVsbCwiV29ya2luZ0RpciI6IiIsIkVudHJ5cG9pbnQiOm51bGwsIkxhYmVscyI6eyJhIjoiZmlyc3QiLCJ6IjoiwrVcdTAwM2NcdTAwMjZcdTAwM2VcdTIwMjhcdTIwMjkifSwiU3RvcFRpbWVvdXQiOjB9LCJhcmNoaXRlY3R1cmUiOiJhbWQ2NCIsIm9zIjoibGludXgifQ=="
+        }
+      ]
+    },
+    {
+      "dialect": "onbuild_null",
+      "epochCreated": "1970-01-01T01:00:00+01:00",
+      "config": {
+        "architecture": "amd64",
+        "os": "linux",
+        "config": {
+          "User": "10001:10001"
+        },
+        "rootfs": {
+          "type": "layers",
+          "diff_ids": [
+            "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          ]
+        }
+      },
+      "blobs": [
+        {
+          "name": "blobs/sha256/8d095090ae9bff4df0f104355b1d57c36f538a9ab088bd9962ecc042c84fbd2c",
+          "payloadBase64": "eyJpZCI6IjUzODdhM2U3NzM3YWRkMGFlOTRhZDZiZGM2ZmYwYzc5MjY5OTEyNDg1NGE3Y2MxNDgxM2FmNDViNzE5Yjk2OTAiLCJjcmVhdGVkIjpudWxsLCJjb250YWluZXJfY29uZmlnIjp7Ikhvc3RuYW1lIjoiIiwiRG9tYWlubmFtZSI6IiIsIlVzZXIiOiIiLCJBdHRhY2hTdGRpbiI6ZmFsc2UsIkF0dGFjaFN0ZG91dCI6ZmFsc2UsIkF0dGFjaFN0ZGVyciI6ZmFsc2UsIlR0eSI6ZmFsc2UsIk9wZW5TdGRpbiI6ZmFsc2UsIlN0ZGluT25jZSI6ZmFsc2UsIkVudiI6bnVsbCwiQ21kIjpudWxsLCJJbWFnZSI6IiIsIlZvbHVtZXMiOm51bGwsIldvcmtpbmdEaXIiOiIiLCJFbnRyeXBvaW50IjpudWxsLCJPbkJ1aWxkIjpudWxsLCJMYWJlbHMiOm51bGx9LCJjb25maWciOnsiSG9zdG5hbWUiOiIiLCJEb21haW5uYW1lIjoiIiwiVXNlciI6IjEwMDAxOjEwMDAxIiwiQXR0YWNoU3RkaW4iOmZhbHNlLCJBdHRhY2hTdGRvdXQiOmZhbHNlLCJBdHRhY2hTdGRlcnIiOmZhbHNlLCJUdHkiOmZhbHNlLCJPcGVuU3RkaW4iOmZhbHNlLCJTdGRpbk9uY2UiOmZhbHNlLCJFbnYiOm51bGwsIkNtZCI6bnVsbCwiSW1hZ2UiOiIiLCJWb2x1bWVzIjpudWxsLCJXb3JraW5nRGlyIjoiIiwiRW50cnlwb2ludCI6bnVsbCwiT25CdWlsZCI6bnVsbCwiTGFiZWxzIjpudWxsfSwiYXJjaGl0ZWN0dXJlIjoiYW1kNjQiLCJvcyI6ImxpbnV4In0="
+        }
+      ]
+    },
+    {
+      "dialect": "onbuild_omitempty",
+      "epochCreated": "1970-01-01T01:00:00+01:00",
       "config": {
         "architecture": "amd64",
         "os": "linux",

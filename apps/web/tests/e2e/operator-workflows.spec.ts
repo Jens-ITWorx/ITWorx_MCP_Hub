@@ -151,15 +151,15 @@ test.describe("operator workflow details", () => {
     let releasePreview!: () => void;
     const previewGate = new Promise<void>((resolve) => { releasePreview = resolve; });
     const previewProjects: string[] = [];
-    await page.route("**/api/catalog/preview", async (route) => {
-      const body = route.request().postDataJSON() as { project: string };
+    await page.route("**/api/catalog/projects/*/preview", async (route) => {
+      const body = { project: new URL(route.request().url()).pathname.split("/")[4] ?? "" };
       previewProjects.push(body.project);
       if (body.project === "ludarium") {
         await previewGate;
-        await route.fulfill({ json: { valid: true, changes: ["Project A private preview"], errors: [] } });
+        await route.fulfill({ json: { valid: true, scope: "project", planHash: "a".repeat(64), changes: ["Project A private preview"], errors: [] } });
         return;
       }
-      await route.fulfill({ json: { valid: true, changes: ["Project B preview"], errors: [] } });
+      await route.fulfill({ json: { valid: true, scope: "project", planHash: "b".repeat(64), changes: ["Project B preview"], errors: [] } });
     });
 
     await page.goto("/tools");
@@ -168,7 +168,7 @@ test.describe("operator workflow details", () => {
     await expect(project.locator("option")).toHaveCount(2);
     await project.selectOption("ludarium");
 
-    const previewRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/catalog/preview");
+    const previewRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/catalog/projects/ludarium/preview");
     await workflow.getByRole("button", { name: "Validate and preview" }).click();
     await previewRequest;
     try {

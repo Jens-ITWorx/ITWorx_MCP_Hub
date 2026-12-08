@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -33,6 +35,20 @@ ALLOWED_REFERENCE = re.compile(
 SENSITIVE_KEY = re.compile(
     r"(?:password|secret|token|private[_-]?key|credential|authorization|cookie)", re.I
 )
+
+
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+@lru_cache(maxsize=4096)
+def _parsed(text: str) -> Any:
+    return yaml.load(text, Loader=_YAML_LOADER)  # noqa: S506 - only SafeLoader or CSafeLoader
+
+
+def load_document(path: Path) -> Any:
+    """Return a private copy of the parsed file; each distinct content is parsed once."""
+
+    return copy.deepcopy(_parsed(path.read_text(encoding="utf-8")))
 
 
 class _Envelope(BaseModel):
@@ -151,6 +167,9 @@ class CatalogLoader:
         source_files: list[str] = []
         seen: set[tuple[str, str]] = set()
         schema_store: dict[str, Any] | None = None
+        # One validator per schema for this load; a catalog has hundreds of documents
+        # but only a handful of schemas, and the schema files are read once per load.
+        validators: dict[str, Draft202012Validator] = {}
         if not self.root.is_dir():
             return ValidationReport(
                 valid=False,
@@ -175,7 +194,7 @@ class CatalogLoader:
                 continue
             source_files.append(relative.as_posix())
             try:
-                raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+                raw = load_document(path)
             except (OSError, yaml.YAMLError) as exc:
                 issues.append(
                     self._issue(
@@ -191,12 +210,16 @@ class CatalogLoader:
                 )
                 continue
             issues.extend(self._secret_issues(raw, path, []))
-            schema = self._schema(schema_name)
-            if schema_store is None:
-                schema_store = self._schema_store()
-            resolver = RefResolver.from_schema(schema, store=schema_store)
+            validator = validators.get(schema_name)
+            if validator is None:
+                schema = self._schema(schema_name)
+                if schema_store is None:
+                    schema_store = self._schema_store()
+                resolver = RefResolver.from_schema(schema, store=schema_store)
+                validator = Draft202012Validator(schema, resolver=resolver)
+                validators[schema_name] = validator
             for error in sorted(
-                Draft202012Validator(schema, resolver=resolver).iter_errors(raw),
+                validator.iter_errors(raw),
                 key=lambda item: list(item.path),
             ):
                 issues.append(

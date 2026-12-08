@@ -1,6 +1,20 @@
 # ITWorx MCP Hub
 
-A self-hosted governance platform for connecting AI clients to approved tools and knowledge. The Hub scopes capabilities by project, environment and client identity, while retaining policy decisions and audit attribution.
+**A self-hosted control plane for governing which MCP clients can discover and use tools.**
+
+ITWorx MCP Hub connects clients to approved tools and knowledge. It scopes access by project, environment and client identity, and records the policy decision and audit context for each governed call.
+
+![ITWorx MCP Hub overview showing the governed request path, service health and actions that need review](apps/web/docs/demo/overview.webp)
+
+## See the Hub in action
+
+The overview shows the request path from a client through the policy gate and gateway to approved connectors. Open the **Catalog** to inspect tool scope, readiness and risk. Use **Operations** to review connector checks, catalog drift, backup freshness and recent calls.
+
+| Catalog | Operations |
+| --- | --- |
+| [![Tool catalog with project and environment filters, readiness and risk labels](apps/web/docs/demo/catalog.webp)](apps/web/docs/demo/catalog.webp) | [![Operations view with reconciliation, backup status and call trends](apps/web/docs/demo/operations.webp)](apps/web/docs/demo/operations.webp) |
+
+These screenshots show the v1.0.0 interface from revision `094837bc`, running in an isolated browser test with a test identity provider, a disposable local database and simulated connector responses. Statuses and counts describe the fixture. The [mobile overview](apps/web/docs/demo/mobile.webp) uses the same workspace at 390 pixels wide.
 
 ## What it provides
 

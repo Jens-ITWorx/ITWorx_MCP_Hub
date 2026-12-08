@@ -10,6 +10,10 @@ import { StatusPill } from "../components/StatusPill";
 import { useCan } from "../rbac-context";
 import { aggregateTrend, alertDestination, type TrendBucket } from "../operator-data";
 import { refreshLabel, useStatusRefresh } from "../status-refresh";
+import { PlatformReadinessPanel } from "../components/PlatformReadinessPanel";
+import { ReleaseProgressPanel } from "../components/ReleaseProgressPanel";
+import { ApplicationOnboardingPanel } from "../components/ApplicationOnboardingPanel";
+import type { PlatformReadinessSnapshot, ReleaseProgressSnapshot } from "../platform-operations";
 
 function SummaryLoading() {
   return <div className="inline-loading" role="status"><span className="spinner spinner-small" aria-hidden="true" /><span>Loading operational summary…</span></div>;
@@ -34,7 +38,29 @@ function Trend({ points, label }: { points: TrendBucket[]; label: string }) {
 type OperationalRead = { snapshot: DashboardSnapshot; summary: OperationsSummary };
 export function Operations({ path, navigate, snapshot: initialSnapshot, api }: { path: string; navigate: (next: string) => void; snapshot: DashboardSnapshot | null; api: ManagementApiClient }) {
   const canCheck = useCan("operations.check");
+  const canInvoke = useCan("tool.invoke");
   const canReadAudit = useCan("audit.read");
+  const [platform, setPlatform] = useState<PlatformReadinessSnapshot | null>(null);
+  const [platformBusy, setPlatformBusy] = useState(false);
+  const [platformError, setPlatformError] = useState<string | null>(null);
+  const [release, setRelease] = useState<ReleaseProgressSnapshot | null>(null);
+  const [releaseBusy, setReleaseBusy] = useState(false);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
+  const refreshPlatform = async () => {
+    if (platformBusy || !canCheck || !api.platformReadiness) return;
+    setPlatformBusy(true); setPlatformError(null);
+    try { setPlatform(await api.platformReadiness()); }
+    catch (caught) { setPlatformError(safeApiMessage(caught)); }
+    finally { setPlatformBusy(false); }
+  };
+  const refreshRelease = useCallback(async () => {
+    if (!api.releaseProgress) return;
+    setReleaseBusy(true); setReleaseError(null);
+    try { setRelease(await api.releaseProgress()); }
+    catch (caught) { setReleaseError(safeApiMessage(caught)); }
+    finally { setReleaseBusy(false); }
+  }, [api]);
+  useEffect(() => { void refreshRelease(); }, [refreshRelease]);
   const read = useCallback(async () => { const [snapshot, summary] = await Promise.all([api.dashboard(), api.operationsSummary()]); return { snapshot, summary }; }, [api]);
   const stale = useCallback((value: OperationalRead) => isSnapshotStale(value.snapshot) || Date.now() - Date.parse(value.summary.generatedAt) > 60_000, []);
   const { value, status, error: refreshError, refresh } = useStatusRefresh<OperationalRead>(null, read, stale);
@@ -75,6 +101,8 @@ export function Operations({ path, navigate, snapshot: initialSnapshot, api }: {
       </article>
     </section>
     <section className="panel recovery-panel" id="operations-recovery"><div className="panel-heading"><div><p className="eyebrow">Recovery evidence</p><h3>Backup and restore</h3></div><StatusPill value={snapshotStale ? "degraded" : snapshot.backup.state} /></div><dl className="recovery-record"><dt>Last successful backup</dt><dd>{formatBrusselsTime(snapshot.backup.lastSuccessfulAt)}</dd><dt>Restore verification</dt><dd>{snapshot.backup.restoreVerified === true ? "Recorded as verified" : "Not verified in the current snapshot"}</dd><dt>Recorded artifacts</dt><dd>{snapshot.backup.artifactCount ?? "Unknown"}</dd><dt>Observation</dt><dd>{snapshot.backup.detail}</dd></dl><p className="muted">Recovery is an operator-run process. This browser displays evidence; it does not restore or change production state.</p></section>
-    <section className="panel approvals-panel"><div><p className="eyebrow">Controlled changes</p><h3>Approvals</h3><p className="muted">Approval workflow is not yet part of the authorized v1 management surface.</p></div><span className="boundary-badge">Intentionally unavailable</span></section>
+    {canCheck && api.platformReadiness ? <PlatformReadinessPanel snapshot={platform} loading={platformBusy} error={platformError} onRefresh={() => void refreshPlatform()} /> : null}
+    {api.releaseProgress ? <ReleaseProgressPanel snapshot={release} loading={releaseBusy} error={releaseError} onRefresh={() => void refreshRelease()} /> : null}
+    <ApplicationOnboardingPanel api={api} canInvoke={canInvoke} />
   </div>;
 }

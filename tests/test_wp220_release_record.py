@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "render_release_record.py"
 
@@ -98,3 +100,19 @@ def test_release_record_matches_its_own_schema(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     record = json.loads(output.read_text(encoding="utf-8"))
     Draft202012Validator(schema).validate(record)
+
+
+def test_atomic_publication_retains_previous_record_on_replace_failure(tmp_path, monkeypatch):
+    from scripts import render_release_record
+
+    path = tmp_path / "release-record.json"
+    render_release_record.write_record_atomic(path, {"source": "old"})
+
+    def fail_replace(*_):
+        raise OSError("fixture replacement denied")
+
+    monkeypatch.setattr(render_release_record.os, "replace", fail_replace)
+    with pytest.raises(OSError):
+        render_release_record.write_record_atomic(path, {"source": "new"})
+    assert json.loads(path.read_text()) == {"source": "old"}
+    assert list(tmp_path.iterdir()) == [path]

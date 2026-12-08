@@ -187,3 +187,44 @@ def test_long_running_pr_primitives_are_part_of_the_fixed_surface() -> None:
         "gitea.workspace.run",
     }
     assert expected <= set(required)
+
+
+class ConvergedSurfaceClient(SurfaceClient):
+    """ContextForge already holds exactly the desired associations."""
+
+    def ensure_virtual_server(self, desired: Any) -> Any:
+        self.desired = desired
+        self.live_ids = desired.associated_tool_ids
+        return SimpleNamespace(
+            external_id="server-gitea-all",
+            name=desired.name,
+            associated_tool_ids=desired.associated_tool_ids,
+            associated_prompt_ids=desired.associated_prompt_ids,
+            visibility=desired.visibility,
+        )
+
+
+def test_converged_surface_is_verified_without_rewriting_the_server() -> None:
+    client = ConvergedSurfaceClient()
+
+    result = reconcile_gitea_public_surface(client, CATALOG, attempts=1, delay_seconds=0)  # type: ignore[arg-type]
+
+    assert result["status"] == "pass"
+    assert client.server_update_count == 0
+
+
+def test_converged_handle_with_drifted_live_tools_is_reapplied() -> None:
+    client = ConvergedSurfaceClient()
+    original = client.ensure_virtual_server
+
+    def drifted(desired: Any) -> Any:
+        handle = original(desired)
+        client.live_ids = desired.associated_tool_ids[1:]
+        return handle
+
+    client.ensure_virtual_server = drifted  # type: ignore[method-assign]
+
+    result = reconcile_gitea_public_surface(client, CATALOG, attempts=1, delay_seconds=0)  # type: ignore[arg-type]
+
+    assert result["status"] == "pass"
+    assert client.server_update_count == 1

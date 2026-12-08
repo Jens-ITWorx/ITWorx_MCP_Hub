@@ -1,0 +1,43 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Draft Plan",
+    "slug": "rombuilder-draft-plan"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.draft.plan",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Inspect the bounded source plan ROMbuilder derives for one saved draft: risk, candidate files, locator, validation contract and operations. Read-only.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "draft_id"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 20000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

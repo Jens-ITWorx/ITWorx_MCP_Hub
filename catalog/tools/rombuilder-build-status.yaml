@@ -1,0 +1,42 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ROMbuilder Build Status",
+    "slug": "rombuilder-build-status"
+  },
+  "spec": {
+    "canonicalName": "rombuilder.build.status",
+    "version": "1.0.0",
+    "connectorType": "rombuilder",
+    "description": "Read managed Chimera build queue/status, or one exact managed build job.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "job_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^build_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}$"
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 20000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "logs",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

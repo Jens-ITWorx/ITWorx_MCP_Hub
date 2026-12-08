@@ -1,6 +1,6 @@
 {
   "name": "@itworx-mcp-hub/web",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Authenticated management shell and operational dashboard for ITWorx MCP Hub.",
   "scripts": {

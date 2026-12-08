@@ -26,7 +26,7 @@ export function AuthGateway() {
         </dl>
       </div>
       <div className="auth-visual" aria-label="How governed MCP access works">
-        <div className="auth-visual-intro"><p className="eyebrow">Live control path</p><span className="tag">Read-only v1</span></div>
+        <div className="auth-visual-intro"><p className="eyebrow">Live control path</p><span className="tag">Operator console</span></div>
         <h2>Capability access without infrastructure exposure.</h2>
         <p>Requests move through explicit identity, policy and project boundaries before reaching a purpose-built connector.</p>
         <McpTopology compact />

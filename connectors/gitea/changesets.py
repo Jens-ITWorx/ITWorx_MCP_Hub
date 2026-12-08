@@ -10,19 +10,19 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
-from typing import Any, Protocol
-
-from dulwich import porcelain
-from dulwich.repo import Repo
+from typing import TYPE_CHECKING, Any, Protocol
 
 from packages.connector_kit import GiteaError, RegisteredRepository
 from packages.connector_kit.gitea import TokenProvider
+
+if TYPE_CHECKING:
+    from dulwich.repo import Repo
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$")
 _SHA = re.compile(r"^[0-9a-fA-F]{40,64}$")
 _MAX_CHANGESET_BYTES = 1_000_000
 _MAX_OPERATIONS = 50
-_MAX_WORKSPACE_BYTES = 256 * 1024 * 1024
+MAX_WORKSPACE_BYTES = 256 * 1024 * 1024
 _DULWICH_IDENTITY_LOCK = Lock()
 _DULWICH_IDENTITY = {"USER": "mcp-agent", "EMAIL": "mcp-agent@example.com"}
 
@@ -202,6 +202,10 @@ class DulwichChangesetWorkspace:
         message: str,
         operations: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
+        # Dulwich is only needed for an actual write; importing it here keeps it out
+        # of connector memory while PR writes are disabled or unused.
+        from dulwich import porcelain
+
         normalized = validate_operations(operations)
         token = self._token_provider.get_token(self._token_reference)
         remote = f"{self._base_url}/{repository.owner}/{repository.name}.git"
@@ -231,7 +235,7 @@ class DulwichChangesetWorkspace:
                     for entry in root.rglob("*")
                     if entry.is_file() and not entry.is_symlink()
                 )
-                if workspace_bytes > _MAX_WORKSPACE_BYTES:
+                if workspace_bytes > MAX_WORKSPACE_BYTES:
                     raise GiteaError(
                         "GITEA_CHANGESET_TOO_LARGE",
                         "repository exceeds the changeset workspace budget",

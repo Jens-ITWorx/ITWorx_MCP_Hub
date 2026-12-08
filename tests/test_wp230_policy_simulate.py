@@ -483,7 +483,7 @@ def test_only_reviewed_gitea_r3_lifecycle_set_is_allowed_in_production() -> None
 def test_server_ops_allows_only_catalogued_governed_mutations() -> None:
     engine = _policy_engine(CATALOG_ROOT)
     for tool, risk in (
-        ("server.operation.request", "R2"),
+        ("server.operation.request", "R3"),
         ("server.operation.execute", "R3"),
         ("server.job.cancel", "R2"),
     ):
