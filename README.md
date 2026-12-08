@@ -10,9 +10,19 @@ ITWorx MCP Hub connects clients to approved tools and knowledge. It scopes acces
 
 The overview shows the request path from a client through the policy gate and gateway to approved connectors. Open the **Catalog** to inspect tool scope, readiness and risk. Use **Operations** to review connector checks, catalog drift, backup freshness and recent calls.
 
-| Catalog | Operations |
-| --- | --- |
-| [![Tool catalog with project and environment filters, readiness and risk labels](apps/web/docs/demo/catalog.webp)](apps/web/docs/demo/catalog.webp) | [![Operations view with reconciliation, backup status and call trends](apps/web/docs/demo/operations.webp)](apps/web/docs/demo/operations.webp) |
+<details>
+<summary>Catalog</summary>
+
+[![Tool catalog with project and environment filters, readiness and risk labels](apps/web/docs/demo/catalog.webp)](apps/web/docs/demo/catalog.webp)
+
+</details>
+
+<details>
+<summary>Operations</summary>
+
+[![Operations view with reconciliation, backup status and call trends](apps/web/docs/demo/operations.webp)](apps/web/docs/demo/operations.webp)
+
+</details>
 
 These screenshots show the v1.0.0 interface from revision `094837bc`, running in an isolated browser test with a test identity provider, a disposable local database and simulated connector responses. Statuses and counts describe the fixture. The [mobile overview](apps/web/docs/demo/mobile.webp) uses the same workspace at 390 pixels wide.
 
