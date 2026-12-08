@@ -1,0 +1,65 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Knowledge Project Summary",
+    "slug": "knowledge-project-summary"
+  },
+  "spec": {
+    "canonicalName": "knowledge.project.summary",
+    "version": "1.0.0",
+    "connectorType": "knowledge",
+    "description": "Return a concise sourced summary of the registered project documentation state.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {},
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "sources": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        },
+        "sourceRevision": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "summary",
+        "sources",
+        "sourceRevision",
+        "generatedAt"
+      ]
+    },
+    "limits": {
+      "timeoutMs": 15000,
+      "maxOutputBytes": 131072,
+      "maxItems": 50
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

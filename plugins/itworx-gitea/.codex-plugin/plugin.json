@@ -1,0 +1,27 @@
+{
+  "name": "itworx-gitea",
+  "version": "1.7.0",
+  "description": "Governed repository engineering for all registered ITWorx Gitea projects.",
+  "author": {
+    "name": "ITWorx"
+  },
+  "homepage": "https://mcp.example.com",
+  "repository": "https://gitea.example.com/Jens/ITWorx_MCP_Hub",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "ITWorx Gitea Repository Engineer",
+    "shortDescription": "Engineer one or many Gitea repositories safely.",
+    "longDescription": "Work end-to-end on current and future Gitea repositories through capability freshness checks, durable workspaces, bounded cross-repository orchestration, safe branches, SHA-locked changesets, managed validation, pull-request review, confirmed merge and cleanup.",
+    "developerName": "ITWorx",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Write"],
+    "defaultPrompt": [
+      "Implement this change in my Gitea repository and prepare a validated PR.",
+      "Review this Gitea change and show me whether it is ready to merge.",
+      "Audit all my Gitea repositories for maintenance issues.",
+      "Apply this reviewed change consistently across these Gitea repositories."
+    ],
+    "brandColor": "#3056D3"
+  },
+  "mcpServers": "./.mcp.json"
+}

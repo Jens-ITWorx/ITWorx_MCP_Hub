@@ -1,0 +1,70 @@
+{
+  "baseImages": [
+    {
+      "arg": "UBI_BASE",
+      "childManifestDigest": "sha256:e23a733abd28376eb3328676a3ab1e6d153122228110de0c881bb5f3c38a4483",
+      "imageId": "sha256:c6bb70a7a340ed1047e7cb934aa55b086ee68a5eb9ba6b2ad2e6825c7184a3e8",
+      "parentReference": "registry.access.redhat.com/ubi10@sha256:1e32d829a4de713a835d702d3bc05f0c448a08590796281b7dec181912e9aeb8",
+      "platform": "linux/amd64",
+      "reference": "gitea.example.com/jens/itworx-mcp-hub/contextforge-os-builder@sha256:e23a733abd28376eb3328676a3ab1e6d153122228110de0c881bb5f3c38a4483",
+      "rpmInventorySha256": "6a8c0d4f66fc5a38008541ad15614711e7f536cd18c70c02d2eb0691552b88b0",
+      "sourceTag": "gitea.example.com/jens/itworx-mcp-hub/contextforge-os-builder:sha256-c6bb70a7a340ed1047e7cb934aa55b086ee68a5eb9ba6b2ad2e6825c7184a3e8"
+    },
+    {
+      "arg": "NODEJS_IMAGE",
+      "childManifestDigest": "sha256:0f110e68682f4a49188ba4db786eb4f207b119420913fc76bb5ba9512ffbef06",
+      "platform": "linux/amd64",
+      "reference": "registry.access.redhat.com/ubi10/nodejs-24@sha256:0f110e68682f4a49188ba4db786eb4f207b119420913fc76bb5ba9512ffbef06",
+      "sourceTag": "registry.access.redhat.com/ubi10/nodejs-24:1784092609"
+    },
+    {
+      "arg": "UBI_MINIMAL",
+      "childManifestDigest": "sha256:9b23d8152f253b10e47ce077bb9c5f8c3c370f3e0d5533f8a4a0e986ff176236",
+      "imageId": "sha256:fd94e2643dfc0401790d0528d3740bb2f0c04709e743f6c774a4e8a38606e40b",
+      "parentReference": "registry.access.redhat.com/ubi10/ubi-minimal@sha256:afbfb5c18c628796fed3ad3122dcf096e0b2dec9dad3fbabe8620de06bc6f078",
+      "platform": "linux/amd64",
+      "reference": "gitea.example.com/jens/itworx-mcp-hub/contextforge-os-runtime@sha256:9b23d8152f253b10e47ce077bb9c5f8c3c370f3e0d5533f8a4a0e986ff176236",
+      "rpmInventorySha256": "a74d60ecb43d1aa561874305d1a9c62ac35c99a14c1dc275ba1656f14df7d034",
+      "sourceTag": "gitea.example.com/jens/itworx-mcp-hub/contextforge-os-runtime:sha256-fd94e2643dfc0401790d0528d3740bb2f0c04709e743f6c774a4e8a38606e40b"
+    }
+  ],
+  "buildTools": [
+    "pip==26.2.1",
+    "setuptools==82.0.1",
+    "wheel==0.46.2"
+  ],
+  "constraints": [
+    "mcp==1.30.0",
+    "PyJWT==2.15.0",
+    "urllib3==2.8.0",
+    "anyio==4.14.2",
+    "cryptography==50.0.0",
+    "langgraph-sdk==0.4.4",
+    "langgraph==1.2.3"
+  ],
+  "extras": [
+    "redis",
+    "postgres",
+    "observability",
+    "granian",
+    "plugins",
+    "llmchat"
+  ],
+  "freshnessOverrideUtc": "2026-10-02T00:00:00Z",
+  "globalExcludeNewerUtc": "2026-09-22T00:00:00Z",
+  "platform": "linux/amd64",
+  "python": "3.12",
+  "requirements": {
+    "build-tools.lock": "4ba5f91f6473fc4fc9971b2353629203099d9409f537895972e60a65890af02f",
+    "production-requirements.lock": "61c96efcbf1efcc4a8a42832d315f10f1e9c6afe9dc39523048c7c58d4dc4af0"
+  },
+  "schema": "itworx.contextforge-candidate-locks/v1",
+  "securityFreshnessOverrideUtc": "2026-10-14T00:00:00Z",
+  "upstreamCommit": "1e58a0434a78bbdbe1e975abeb0bed1043ff14c1",
+  "upstreamFiles": {
+    "Containerfile": "2ab0187f3a63eced093a1dec3141ec3e30ef879eb7de0dfd9e4bc5fce33f64f2",
+    "pyproject.toml": "cd365566f922546e569c65475d78cd53e5d49f10df2c82534efa607ffcf55e4b",
+    "uv.lock": "c5297a4701e4a0ecb9903bd3f4aa1c8cf40cf4e5568880fcb8f4078703589df1"
+  },
+  "uvVersion": "0.12.10"
+}

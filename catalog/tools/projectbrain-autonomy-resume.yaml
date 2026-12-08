@@ -1,0 +1,19 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Auto Mode Resume", "slug": "projectbrain-autonomy-resume"},
+  "spec": {
+    "canonicalName": "projectbrain.autonomy.resume",
+    "version": "1.0.0",
+    "connectorType": "projectbrain",
+    "description": "Clear a durable Auto Mode blocker while preserving roadmap and completed work.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": true,
+    "inputSchema": {"type": "object", "required": ["project_id"], "properties": {"project_id": {"type": "string", "minLength": 1, "maxLength": 240}}, "additionalProperties": false},
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 30000, "maxOutputBytes": 524288, "maxItems": 1},
+    "redactionProfile": "documents",
+    "requiredScopes": ["project:{project}:write"]
+  }
+}

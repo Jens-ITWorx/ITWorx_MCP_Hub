@@ -1,0 +1,117 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Gitea Release List",
+    "slug": "gitea-release-list"
+  },
+  "spec": {
+    "canonicalName": "gitea.release.list",
+    "version": "1.0.0",
+    "connectorType": "gitea",
+    "description": "List releases and tags for a registered repository.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repositoryRef": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 25
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500,
+          "default": null
+        }
+      },
+      "required": [
+        "repositoryRef"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tag": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "title": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "prerelease": {
+                "type": "boolean"
+              },
+              "publishedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "tag",
+              "title",
+              "draft",
+              "prerelease",
+              "publishedAt"
+            ]
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "items",
+        "nextCursor",
+        "truncated",
+        "generatedAt"
+      ]
+    },
+    "limits": {
+      "timeoutMs": 10000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "metadata",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ProjectBrain Delivery Complete",
+    "slug": "projectbrain-delivery-complete"
+  },
+  "spec": {
+    "canonicalName": "projectbrain.delivery.complete",
+    "version": "1.2.0",
+    "connectorType": "projectbrain",
+    "description": "Open the governed pull request after all approval and validation gates pass.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "project_id",
+        "delivery_id",
+        "title"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "delivery_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 20000,
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 262144,
+      "maxItems": 1
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

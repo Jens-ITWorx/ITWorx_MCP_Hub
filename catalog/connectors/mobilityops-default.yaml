@@ -1,0 +1,33 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ConnectorTemplate",
+  "metadata": {
+    "name": "Fleet Ops read-only connector",
+    "slug": "mobilityops-default"
+  },
+  "spec": {
+    "connectorType": "mobilityops",
+    "image": "local-build://connector-mobilityops",
+    "transport": "streamable-http",
+    "credentialReferences": [
+      "docker-secret://mobilityops_service_token"
+    ],
+    "allowedNetworkTargets": [
+      "config://MOBILITYOPS_ENDPOINT"
+    ],
+    "configuration": {
+      "readOnly": true,
+      "requestTimeoutSeconds": 15,
+      "maxResponseBytes": 262144
+    },
+    "health": {
+      "path": "/health/ready",
+      "intervalSeconds": 30,
+      "failureThreshold": 3
+    },
+    "defaultRiskClasses": [
+      "R0",
+      "R1"
+    ]
+  }
+}

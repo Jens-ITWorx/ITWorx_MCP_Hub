@@ -1,0 +1,37 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ConnectorTemplate",
+  "metadata": {
+    "name": "Gitea Default",
+    "slug": "gitea-default"
+  },
+  "spec": {
+    "connectorType": "gitea",
+    "image": "local-build://connector-gitea",
+    "transport": "streamable-http",
+    "credentialReferences": [
+      "docker-secret://gitea_mcp_token",
+      "docker-secret://gitea_mcp_write_token"
+    ],
+    "allowedNetworkTargets": [
+      "config://GITEA_BASE_URL"
+    ],
+    "configuration": {
+      "readOnly": false,
+      "writeMode": "pr-first",
+      "requestTimeoutSeconds": 15,
+      "maxPageSize": 100,
+      "exposePrivateRepoMetadata": "authorized-only"
+    },
+    "health": {
+      "path": "/health/ready",
+      "intervalSeconds": 30,
+      "failureThreshold": 3
+    },
+    "defaultRiskClasses": [
+      "R0",
+      "R1",
+      "R2"
+    ]
+  }
+}

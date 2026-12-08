@@ -1,0 +1,124 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Knowledge Adr List",
+    "slug": "knowledge-adr-list"
+  },
+  "spec": {
+    "canonicalName": "knowledge.adr.list",
+    "version": "1.0.0",
+    "connectorType": "knowledge",
+    "description": "List architecture decision records available to the current project.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "accepted",
+            "proposed",
+            "deprecated",
+            "superseded",
+            "all"
+          ],
+          "default": "all"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 25
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500,
+          "default": null
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "uri": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "number": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "title": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "status": {
+                "type": "string",
+                "maxLength": 50
+              },
+              "updatedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "uri",
+              "number",
+              "title",
+              "status",
+              "updatedAt"
+            ]
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "items",
+        "nextCursor",
+        "truncated",
+        "generatedAt"
+      ]
+    },
+    "limits": {
+      "timeoutMs": 10000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "metadata",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

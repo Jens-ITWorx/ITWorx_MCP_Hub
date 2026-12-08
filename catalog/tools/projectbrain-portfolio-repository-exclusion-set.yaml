@@ -1,0 +1,12 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1", "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Portfolio Repository Exclusion Set", "slug": "projectbrain-portfolio-repository-exclusion-set"},
+  "spec": {
+    "canonicalName": "projectbrain.portfolio.repository.exclusion.set", "version": "1.0.0", "connectorType": "projectbrain",
+    "description": "Durably exclude a discovered repository from automatic onboarding, or restore it.",
+    "riskClass": "R2", "readOnly": false, "idempotent": true,
+    "inputSchema": {"type": "object", "properties": {"repository_id": {"type": "string", "minLength": 1}, "excluded": {"type": "boolean"}, "reason": {"type": "string", "minLength": 3, "maxLength": 2000}}, "required": ["repository_id", "excluded"], "additionalProperties": false},
+    "outputSchema": {"type": "object"}, "limits": {"timeoutMs": 30000, "maxOutputBytes": 65536, "maxItems": 1},
+    "redactionProfile": "documents", "requiredScopes": ["project:{project}:write"]
+  }
+}

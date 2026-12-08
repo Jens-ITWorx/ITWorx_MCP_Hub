@@ -1,0 +1,34 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ConnectorTemplate",
+  "metadata": {
+    "name": "Knowledge Default",
+    "slug": "knowledge-default"
+  },
+  "spec": {
+    "connectorType": "knowledge",
+    "image": "local-build://connector-knowledge",
+    "transport": "streamable-http",
+    "credentialReferences": [],
+    "allowedNetworkTargets": [],
+    "configuration": {
+      "indexSecrets": false,
+      "maxDocumentBytes": 1048576,
+      "maxSearchResults": 20,
+      "allowedUriSchemes": [
+        "discovery",
+        "itworx-docs",
+        "itworx-git"
+      ]
+    },
+    "health": {
+      "path": "/health/ready",
+      "intervalSeconds": 30,
+      "failureThreshold": 3
+    },
+    "defaultRiskClasses": [
+      "R0",
+      "R1"
+    ]
+  }
+}

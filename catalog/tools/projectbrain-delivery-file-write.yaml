@@ -1,0 +1,76 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ProjectBrain Delivery File Write",
+    "slug": "projectbrain-delivery-file-write"
+  },
+  "spec": {
+    "canonicalName": "projectbrain.delivery.file.write",
+    "version": "1.2.0",
+    "connectorType": "projectbrain",
+    "description": "Create or update one SHA-locked file inside an approved feature delivery.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "project_id",
+        "delivery_id",
+        "branch",
+        "path",
+        "content",
+        "message"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "delivery_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 9
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "content": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "expected_sha": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "progress_note": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 120000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

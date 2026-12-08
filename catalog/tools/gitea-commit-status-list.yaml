@@ -1,0 +1,29 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "Gitea Commit Status List", "slug": "gitea-commit-status-list"},
+  "spec": {
+    "canonicalName": "gitea.commitstatus.list",
+    "version": "1.0.0",
+    "connectorType": "gitea",
+    "description": "List bounded CI and commit status metadata for an exact repository ref.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repositoryRef": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"},
+        "ref": {"type": "string", "minLength": 1, "maxLength": 300},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
+        "cursor": {"type": ["string", "null"], "maxLength": 500, "default": null}
+      },
+      "required": ["repositoryRef", "ref"]
+    },
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 10000, "maxOutputBytes": 262144, "maxItems": 100},
+    "redactionProfile": "metadata",
+    "requiredScopes": ["project:{project}:read"]
+  }
+}

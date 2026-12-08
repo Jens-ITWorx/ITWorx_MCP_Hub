@@ -1,0 +1,12 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1", "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Portfolio Repository Reconcile", "slug": "projectbrain-portfolio-repository-reconcile"},
+  "spec": {
+    "canonicalName": "projectbrain.portfolio.repository.reconcile", "version": "1.0.0", "connectorType": "projectbrain",
+    "description": "Preview or apply idempotent ProjectBrain onboarding for newly discovered Gitea repositories.",
+    "riskClass": "R2", "readOnly": false, "idempotent": true,
+    "inputSchema": {"type": "object", "properties": {"apply": {"type": "boolean"}, "repository_full_names": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}, "maxItems": 50}}, "additionalProperties": false},
+    "outputSchema": {"type": "object"}, "limits": {"timeoutMs": 120000, "maxOutputBytes": 131072, "maxItems": 50},
+    "redactionProfile": "documents", "requiredScopes": ["project:{project}:write"]
+  }
+}

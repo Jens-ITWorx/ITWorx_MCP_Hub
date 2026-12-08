@@ -1,0 +1,134 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Knowledge Source List",
+    "slug": "knowledge-source-list"
+  },
+  "spec": {
+    "canonicalName": "knowledge.source.list",
+    "version": "1.0.0",
+    "connectorType": "knowledge",
+    "description": "List registered documentation sources and their indexing state for the current project.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sourceType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 25
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500,
+          "default": null
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sourceRef": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"
+              },
+              "sourceType": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "uri": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "status": {
+                "enum": [
+                  "ready",
+                  "indexing",
+                  "stale",
+                  "failed",
+                  "empty",
+                  "disabled"
+                ]
+              },
+              "sourceRevision": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 200
+              },
+              "lastIndexedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "sourceRef",
+              "sourceType",
+              "uri",
+              "status",
+              "sourceRevision",
+              "lastIndexedAt"
+            ]
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "items",
+        "nextCursor",
+        "truncated",
+        "generatedAt"
+      ]
+    },
+    "limits": {
+      "timeoutMs": 10000,
+      "maxOutputBytes": 131072,
+      "maxItems": 100
+    },
+    "redactionProfile": "metadata",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Auto Roadmap Import", "slug": "projectbrain-autonomy-roadmap-import"},
+  "spec": {
+    "canonicalName": "projectbrain.autonomy.roadmap.import",
+    "version": "1.0.0",
+    "connectorType": "projectbrain",
+    "description": "Import a bounded Markdown roadmap into one project's durable Auto Mode controller.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {"type": "object", "required": ["project_id", "markdown"], "properties": {"project_id": {"type": "string", "minLength": 1, "maxLength": 240}, "title": {"type": "string", "minLength": 2, "maxLength": 200}, "markdown": {"type": "string", "minLength": 3, "maxLength": 100000}}, "additionalProperties": false},
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 30000, "maxOutputBytes": 524288, "maxItems": 1},
+    "redactionProfile": "documents",
+    "requiredScopes": ["project:{project}:write"]
+  }
+}

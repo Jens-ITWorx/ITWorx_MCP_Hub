@@ -1,0 +1,28 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "Gitea Branch Create", "slug": "gitea-branch-create"},
+  "spec": {
+    "canonicalName": "gitea.branch.create",
+    "version": "1.9.0",
+    "connectorType": "gitea",
+    "description": "Create any valid non-default branch from an existing safe ref. Never creates or modifies the default branch.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repositoryRef": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"},
+        "branch": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,299}$", "maxLength": 300},
+        "fromRef": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,299}$", "maxLength": 300}
+      },
+      "required": ["repositoryRef", "branch", "fromRef"]
+    },
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 15000, "maxOutputBytes": 262144, "maxItems": 1},
+    "redactionProfile": "metadata",
+    "requiredScopes": ["project:{project}:write"]
+  }
+}

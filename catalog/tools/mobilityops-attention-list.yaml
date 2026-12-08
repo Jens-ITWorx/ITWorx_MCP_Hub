@@ -1,0 +1,78 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Fleet Ops Attention List",
+    "slug": "mobilityops-attention-list"
+  },
+  "spec": {
+    "canonicalName": "mobilityops.attention.list",
+    "version": "1.0.0",
+    "connectorType": "mobilityops",
+    "description": "List Fleet Ops vehicles currently needing attention, filtered by minimum severity.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "minimum_severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "date": {
+          "type": ["string", "null"],
+          "format": "date"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "vehicleRef": {"type": "string", "maxLength": 64},
+              "severity": {"type": "string", "maxLength": 32},
+              "ruleType": {"type": "string", "maxLength": 120},
+              "summary": {"type": "string", "maxLength": 1000},
+              "detectedAt": {"type": "string", "maxLength": 64}
+            },
+            "required": ["vehicleRef", "severity", "ruleType", "summary", "detectedAt"]
+          }
+        },
+        "nextCursor": {
+          "type": ["string", "null"]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "nextCursor",
+        "truncated"
+      ]
+    },
+    "limits": {
+      "timeoutMs": 10000,
+      "maxOutputBytes": 131072,
+      "maxItems": 50
+    },
+    "redactionProfile": "metadata",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

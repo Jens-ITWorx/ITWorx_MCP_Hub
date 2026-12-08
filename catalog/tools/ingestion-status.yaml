@@ -1,0 +1,51 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Knowledge Hub Status",
+    "slug": "ingestion-status"
+  },
+  "spec": {
+    "canonicalName": "knowledge.ingestion.status",
+    "connectorToolName": "get_ingestion_status",
+    "exposedNames": [
+      "get_ingestion_status"
+    ],
+    "version": "1.0.0",
+    "connectorType": "ingestion",
+    "description": "Read the status of a proposal submitted by this service account.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Optional target project UUID. If omitted, the operation uses the Knowledge Hub workspace; this requires the default-off server policy and the trusted knowledge-hub/prod connector identity. A supplied UUID remains strictly allowlisted."
+        },
+        "proposal_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "proposal_id"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 131072,
+      "maxItems": 20
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "schema": "itworx.contextforge-runtime-contract/v1",
+  "sourceCommit": "1e58a0434a78bbdbe1e975abeb0bed1043ff14c1",
+  "alembicHead": "12d4a0c7789c",
+  "mcpSdk": "1.30.0",
+  "requiredSymbol": "McpError",
+  "productionEnvironment": {
+    "GUNICORN_WORKERS": "1",
+    "USE_STATEFUL_SESSIONS": "false",
+    "MCPGATEWAY_SESSION_AFFINITY_ENABLED": "false",
+    "JSON_RESPONSE_ENABLED": "true",
+    "EMAIL_AUTH_ENABLED": "false",
+    "MCP_SESSION_POOL_ENABLED": "false",
+    "MCPGATEWAY_SKIP_MIGRATIONS": "true",
+    "ITWORX_CONTEXTFORGE_CONTRACT_MODE": "strict"
+  },
+  "migrationPolicy": {
+    "startupMigrations": "forbidden",
+    "skipEnv": "MCPGATEWAY_SKIP_MIGRATIONS",
+    "skipValue": "true"
+  }
+}

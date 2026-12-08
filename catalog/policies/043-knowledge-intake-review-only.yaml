@@ -1,0 +1,19 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "Policy",
+  "metadata": {"name": "043 Knowledge Hub reviewed intake", "slug": "043-knowledge-intake-review-only"},
+  "spec": {
+    "priority": 43,
+    "description": "Allow only bounded document proposals for human review in the bound Knowledge Hub project.",
+    "match": {
+      "project": "knowledge-hub",
+      "environmentClassifications": ["production"],
+      "connectors": ["ingestion"],
+      "riskClasses": ["R2"],
+      "toolPatterns": ["knowledge.ingestion.analyze", "knowledge.ingestion.text_proposal", "knowledge.ingestion.submit"]
+    },
+    "conditions": {"requireEnabledClient": true, "requireBinding": true, "maxArgumentBytes": 3145728},
+    "decision": "allow_if_conditions",
+    "terminal": true
+  }
+}

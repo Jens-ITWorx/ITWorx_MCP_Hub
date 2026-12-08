@@ -1,0 +1,36 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ConnectorTemplate",
+  "metadata": {
+    "name": "Deployment Readonly Default",
+    "slug": "deployment-readonly-default"
+  },
+  "spec": {
+    "connectorType": "deployment",
+    "image": "local-build://connector-deployment",
+    "transport": "streamable-http",
+    "credentialReferences": [
+      "service-identity://docker-read-broker"
+    ],
+    "allowedNetworkTargets": [
+      "service://docker-read-broker"
+    ],
+    "configuration": {
+      "readOnly": true,
+      "discoverComposeMetadata": true,
+      "allowedActions": [
+        "status",
+        "inspect"
+      ]
+    },
+    "health": {
+      "path": "/health/ready",
+      "intervalSeconds": 30,
+      "failureThreshold": 3
+    },
+    "defaultRiskClasses": [
+      "R0",
+      "R1"
+    ]
+  }
+}

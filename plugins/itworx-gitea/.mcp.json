@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "itworx-gitea": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp/gitea-all/prod"
+    },
+    "itworx-projectbrain": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp/gitea-loop/prod"
+    }
+  }
+}

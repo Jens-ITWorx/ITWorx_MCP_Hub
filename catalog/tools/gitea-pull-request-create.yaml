@@ -1,0 +1,30 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "Gitea Pull Request Create", "slug": "gitea-pull-request-create"},
+  "spec": {
+    "canonicalName": "gitea.pullrequest.create",
+    "version": "1.9.0",
+    "connectorType": "gitea",
+    "description": "Open one pull request from any valid branch. This tool cannot merge the pull request.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repositoryRef": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"},
+        "head": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,299}$", "maxLength": 300},
+        "base": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,299}$", "maxLength": 300},
+        "title": {"type": "string", "minLength": 1, "maxLength": 500},
+        "body": {"type": "string", "maxLength": 32000, "default": ""}
+      },
+      "required": ["repositoryRef", "head", "base", "title"]
+    },
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 15000, "maxOutputBytes": 262144, "maxItems": 1},
+    "redactionProfile": "metadata",
+    "requiredScopes": ["project:{project}:write"]
+  }
+}

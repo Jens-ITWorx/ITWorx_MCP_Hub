@@ -1,0 +1,29 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ProjectBrain Repository Fetch",
+    "slug": "projectbrain-repository-fetch"
+  },
+  "spec": {
+    "canonicalName": "projectbrain.repository.fetch",
+    "version": "1.0.0",
+    "connectorType": "projectbrain",
+    "description": "Fetch one immutable bounded ProjectBrain repository-search result by its stable identifier.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 512}
+      },
+      "required": ["id"]
+    },
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 30000, "maxOutputBytes": 262144, "maxItems": 1},
+    "redactionProfile": "documents",
+    "requiredScopes": ["project:{project}:read"]
+  }
+}

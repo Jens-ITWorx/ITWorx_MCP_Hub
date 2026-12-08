@@ -1,0 +1,58 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ProjectBrain Auto Mode Projects List",
+    "slug": "projectbrain-autonomy-projects-list"
+  },
+  "spec": {
+    "canonicalName": "projectbrain.autonomy.projects.list",
+    "version": "1.2.0",
+    "connectorType": "projectbrain",
+    "description": "List projects with durable Auto Mode state for a scheduled executor wake-up.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "enabled_only": {
+          "type": "boolean"
+        },
+        "statuses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "off",
+              "waiting_roadmap",
+              "running",
+              "blocked",
+              "completed"
+            ]
+          },
+          "maxItems": 5
+        },
+        "max_projects": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 20
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

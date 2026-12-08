@@ -1,0 +1,47 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ProjectBrain Delivery Validation Sync",
+    "slug": "projectbrain-delivery-validation-sync"
+  },
+  "spec": {
+    "canonicalName": "projectbrain.delivery.validation.sync",
+    "version": "1.2.0",
+    "connectorType": "projectbrain",
+    "description": "Verify and persist successful Gitea Actions evidence for the exact branch head.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "project_id",
+        "delivery_id"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "delivery_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 262144,
+      "maxItems": 1
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

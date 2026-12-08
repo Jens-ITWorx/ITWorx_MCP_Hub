@@ -1,0 +1,29 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ProjectBrain Repository Search",
+    "slug": "projectbrain-repository-search"
+  },
+  "spec": {
+    "canonicalName": "projectbrain.repository.search",
+    "version": "1.0.0",
+    "connectorType": "projectbrain",
+    "description": "Search bounded ProjectBrain repository context and return stable result identifiers for targeted fetches.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {"type": "string", "minLength": 1, "maxLength": 500}
+      },
+      "required": ["query"]
+    },
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 30000, "maxOutputBytes": 131072, "maxItems": 25},
+    "redactionProfile": "documents",
+    "requiredScopes": ["project:{project}:read"]
+  }
+}

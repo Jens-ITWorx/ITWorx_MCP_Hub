@@ -1,0 +1,15 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ConnectorTemplate",
+  "metadata": {"name": "AppOps governed connector", "slug": "appops-default"},
+  "spec": {
+    "connectorType": "appops",
+    "image": "local-build://connector-appops",
+    "transport": "streamable-http",
+    "credentialReferences": ["docker-secret://appops_hub_service_token"],
+    "allowedNetworkTargets": ["config://APPOPS_ENDPOINT"],
+    "configuration": {"readOnly": false, "writeMode": "approval-then-typed-execute", "requestTimeoutSeconds": 60, "maxResponseBytes": 2097152},
+    "health": {"path": "/health/ready", "intervalSeconds": 30, "failureThreshold": 3},
+    "defaultRiskClasses": ["R0", "R1", "R2", "R3"]
+  }
+}

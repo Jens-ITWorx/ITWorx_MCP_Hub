@@ -1,0 +1,25 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "Policy",
+  "metadata": {
+    "name": "050 Output Budget",
+    "slug": "050-output-budget"
+  },
+  "spec": {
+    "priority": 50,
+    "description": "Deny or truncate output beyond a tool-specific hard budget before returning it to a model.",
+    "match": {
+      "resourceTypes": [
+        "tool-result",
+        "resource-content"
+      ]
+    },
+    "conditions": {
+      "maxDefaultBytes": 262144,
+      "maxDefaultItems": 500,
+      "redactionProfile": "strict"
+    },
+    "decision": "enforce",
+    "terminal": false
+  }
+}

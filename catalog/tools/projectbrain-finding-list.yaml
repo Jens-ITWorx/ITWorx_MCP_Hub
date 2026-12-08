@@ -1,0 +1,16 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1", "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Finding List", "slug": "projectbrain-finding-list"},
+  "spec": {
+    "canonicalName": "projectbrain.finding.list", "version": "1.0.0", "connectorType": "projectbrain",
+    "description": "List risk-ranked durable repository findings with bounded pagination and lifecycle filters.",
+    "riskClass": "R1", "readOnly": true, "idempotent": true,
+    "inputSchema": {"type": "object", "properties": {
+      "project_id": {"type": "string", "minLength": 1}, "statuses": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+      "severities": {"type": "array", "items": {"enum": ["info", "warning", "critical"]}, "maxItems": 3},
+      "cursor": {"type": "string", "pattern": "^[0-9]+$"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+    }, "additionalProperties": false},
+    "outputSchema": {"type": "object"}, "limits": {"timeoutMs": 30000, "maxOutputBytes": 262144, "maxItems": 50},
+    "redactionProfile": "documents", "requiredScopes": ["project:{project}:read"]
+  }
+}

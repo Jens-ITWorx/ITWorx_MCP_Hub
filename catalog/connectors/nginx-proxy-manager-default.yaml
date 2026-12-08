@@ -1,0 +1,33 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ConnectorTemplate",
+  "metadata": {
+    "name": "Nginx Proxy Manager Default",
+    "slug": "nginx-proxy-manager-default"
+  },
+  "spec": {
+    "connectorType": "nginx-proxy-manager",
+    "image": "local-build://connector-nginx-proxy-manager",
+    "transport": "streamable-http",
+    "credentialReferences": [
+      "docker-secret://npm_mcp_token"
+    ],
+    "allowedNetworkTargets": [
+      "config://NPM_BASE_URL"
+    ],
+    "configuration": {
+      "readOnly": true,
+      "includeCertificates": true,
+      "exposeAccessLists": false
+    },
+    "health": {
+      "path": "/health/ready",
+      "intervalSeconds": 30,
+      "failureThreshold": 3
+    },
+    "defaultRiskClasses": [
+      "R0",
+      "R1"
+    ]
+  }
+}

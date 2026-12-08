@@ -1,0 +1,7 @@
+interface:
+  display_name: "ITWorx Portfolio Engineer"
+  short_description: "Coordinate reviewed changes across Gitea repos"
+  brand_color: "#3056D3"
+  default_prompt: "Use $portfolio-engineer to plan and deliver this change across the selected Gitea repositories."
+policy:
+  allow_implicit_invocation: true

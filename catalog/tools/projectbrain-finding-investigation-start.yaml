@@ -1,0 +1,12 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1", "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Finding Investigation Start", "slug": "projectbrain-finding-investigation-start"},
+  "spec": {
+    "canonicalName": "projectbrain.finding.investigation.start", "version": "1.0.0", "connectorType": "projectbrain",
+    "description": "Create or reuse a durable investigation and assemble one server-bounded repository evidence pack.",
+    "riskClass": "R2", "readOnly": false, "idempotent": true,
+    "inputSchema": {"type": "object", "properties": {"project_id": {"type": "string", "minLength": 1}, "finding_id": {"type": "string", "minLength": 1}}, "required": ["project_id", "finding_id"], "additionalProperties": false},
+    "outputSchema": {"type": "object"}, "limits": {"timeoutMs": 30000, "maxOutputBytes": 262144, "maxItems": 1},
+    "redactionProfile": "documents", "requiredScopes": ["project:{project}:write"]
+  }
+}

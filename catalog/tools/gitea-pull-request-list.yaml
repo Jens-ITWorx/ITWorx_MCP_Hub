@@ -1,0 +1,28 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "Gitea Pull Request List", "slug": "gitea-pull-request-list"},
+  "spec": {
+    "canonicalName": "gitea.pullrequest.list",
+    "version": "1.0.0",
+    "connectorType": "gitea",
+    "description": "List pull-request metadata for a registered project repository without modifying it.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repositoryRef": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
+        "cursor": {"type": ["string", "null"], "maxLength": 500, "default": null}
+      },
+      "required": ["repositoryRef"]
+    },
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 10000, "maxOutputBytes": 262144, "maxItems": 100},
+    "redactionProfile": "metadata",
+    "requiredScopes": ["project:{project}:read"]
+  }
+}

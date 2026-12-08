@@ -1,0 +1,37 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "Gitea Research Fetch", "slug": "gitea-research-fetch"},
+  "spec": {
+    "canonicalName": "gitea.research.fetch",
+    "connectorToolName": "fetch",
+    "exposedNames": ["fetch", "itworx-gitea-fetch"],
+    "version": "1.6.0",
+    "connectorType": "gitea",
+    "description": "Fetch one immutable repository document returned by research search using the standard Company Knowledge fetch contract.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 4096}},
+      "required": ["id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "maxLength": 4096},
+        "title": {"type": "string", "maxLength": 512},
+        "text": {"type": "string", "maxLength": 200000},
+        "url": {"type": "string", "format": "uri", "maxLength": 4096},
+        "metadata": {"type": ["object", "null"]}
+      },
+      "required": ["id", "title", "text", "url", "metadata"]
+    },
+    "limits": {"timeoutMs": 30000, "maxOutputBytes": 262144, "maxItems": 1},
+    "redactionProfile": "documents",
+    "requiredScopes": ["project:{project}:read"]
+  }
+}

@@ -1,0 +1,52 @@
+# secrets and local configuration
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/README.md
+*.pem
+*.key
+*.p12
+*.pfx
+.claude/settings.local.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# build and runtime
+artifacts/
+backups/
+logs/
+.tmp/
+
+# WP-230D local E2E harness runtime state (throwaway TLS material + SQLite db)
+.wp230e2e/
+.luna/context.md
+
+# subagent-driven-development scratch workspace (ledgers, briefs, reports)
+.superpowers/
+
+# evidence is committed except large raw files
+evidence/**/*.log.gz
+evidence/**/*.tar
+evidence/**/*.tar.gz

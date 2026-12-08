@@ -1,0 +1,40 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "CapabilityPack",
+  "metadata": {
+    "name": "Production Observer",
+    "slug": "production-observer"
+  },
+  "spec": {
+    "description": "Sanitized production health, deployment state, metadata and bounded logs.",
+    "allowedRiskClasses": [
+      "R0",
+      "R1"
+    ],
+    "scopeTemplates": [
+      "project:{project}:read",
+      "environment:prod:observe"
+    ],
+    "toolAllowPatterns": [
+      "project.status.get",
+      "unraid.container.list",
+      "unraid.container.inspect",
+      "unraid.container.health",
+      "unraid.container.logs",
+      "unraid.project.summary",
+      "deployment.project.status",
+      "deployment.stack.inspect",
+      "observability.health.summary",
+      "observability.logs.search"
+    ],
+    "toolDenyPatterns": [
+      "*.execute",
+      "*.restart",
+      "*.redeploy",
+      "*.rollback"
+    ],
+    "environmentConstraints": {
+      "productionWrites": false
+    }
+  }
+}

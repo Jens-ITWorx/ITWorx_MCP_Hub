@@ -1,0 +1,64 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ProjectBrain Feedback Record",
+    "slug": "projectbrain-feedback-record"
+  },
+  "spec": {
+    "canonicalName": "projectbrain.feedback.record",
+    "version": "1.2.0",
+    "connectorType": "projectbrain",
+    "description": "Import execution feedback into ProjectBrain's Review Queue.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "project_id",
+        "codex_task_id",
+        "source_run",
+        "summary"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "codex_task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_run": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 8000
+        },
+        "output_text": {
+          "type": "string",
+          "maxLength": 100000,
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 120000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

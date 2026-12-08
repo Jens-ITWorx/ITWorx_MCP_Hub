@@ -1,0 +1,28 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "Gitea Tree List", "slug": "gitea-tree-list"},
+  "spec": {
+    "canonicalName": "gitea.tree.list",
+    "version": "1.2.0",
+    "connectorType": "gitea",
+    "description": "List up to 1000 files and directories at one bounded repository path and optional branch or ref.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repositoryRef": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"},
+        "path": {"type": "string", "maxLength": 2048, "default": ""},
+        "ref": {"type": ["string", "null"], "maxLength": 300}
+      },
+      "required": ["repositoryRef"]
+    },
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 15000, "maxOutputBytes": 262144, "maxItems": 1000},
+    "redactionProfile": "documents",
+    "requiredScopes": ["project:{project}:read"]
+  }
+}

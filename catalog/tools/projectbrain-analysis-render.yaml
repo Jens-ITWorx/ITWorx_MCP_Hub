@@ -1,0 +1,24 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Analysis Render", "slug": "projectbrain-analysis-render"},
+  "spec": {
+    "canonicalName": "projectbrain.analysis.render",
+    "version": "1.0.0",
+    "connectorType": "projectbrain",
+    "description": "Render the lightweight ChatGPT progress card for one repository analysis job.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {"job_id": {"type": "string", "minLength": 1}},
+      "required": ["job_id"],
+      "additionalProperties": false
+    },
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 30000, "maxOutputBytes": 65536, "maxItems": 1},
+    "redactionProfile": "documents",
+    "requiredScopes": ["project:{project}:read"]
+  }
+}

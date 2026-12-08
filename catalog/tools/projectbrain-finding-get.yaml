@@ -1,0 +1,12 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1", "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Finding Get", "slug": "projectbrain-finding-get"},
+  "spec": {
+    "canonicalName": "projectbrain.finding.get", "version": "1.0.0", "connectorType": "projectbrain",
+    "description": "Read one finding with bounded occurrence history, issue link and recent investigations.",
+    "riskClass": "R1", "readOnly": true, "idempotent": true,
+    "inputSchema": {"type": "object", "properties": {"finding_id": {"type": "string", "minLength": 1}}, "required": ["finding_id"], "additionalProperties": false},
+    "outputSchema": {"type": "object"}, "limits": {"timeoutMs": 30000, "maxOutputBytes": 262144, "maxItems": 20},
+    "redactionProfile": "documents", "requiredScopes": ["project:{project}:read"]
+  }
+}

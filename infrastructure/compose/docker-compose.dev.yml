@@ -1,0 +1,17 @@
+name: itworx-mcp-hub
+
+services:
+  postgres:
+    volumes: [postgres-data-dev:/var/lib/postgresql/data]
+  contextforge:
+    environment:
+      HOST: 0.0.0.0
+      PORT: 4444
+      AUTH_REQUIRED: "true"
+      MCPGATEWAY_UI_ENABLED: "false"
+      MCPGATEWAY_ADMIN_API_ENABLED: "false"
+  inspector:
+    profiles: [inspector]
+
+volumes:
+  postgres-data-dev: {name: itworx-mcp-hub-postgres-dev}

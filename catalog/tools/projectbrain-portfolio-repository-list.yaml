@@ -1,0 +1,12 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1", "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Portfolio Repository List", "slug": "projectbrain-portfolio-repository-list"},
+  "spec": {
+    "canonicalName": "projectbrain.portfolio.repository.list", "version": "1.0.0", "connectorType": "projectbrain",
+    "description": "List a bounded page of durable Gitea repository onboarding state.",
+    "riskClass": "R1", "readOnly": true, "idempotent": true,
+    "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["discovered", "onboarded", "excluded", "unavailable"]}, "cursor": {"type": "string", "pattern": "^[0-9]+$"}, "page_size": {"type": "integer", "minimum": 1, "maximum": 25}}, "additionalProperties": false},
+    "outputSchema": {"type": "object"}, "limits": {"timeoutMs": 30000, "maxOutputBytes": 131072, "maxItems": 25},
+    "redactionProfile": "documents", "requiredScopes": ["project:{project}:read"]
+  }
+}

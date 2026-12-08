@@ -1,0 +1,23 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Analysis List", "slug": "projectbrain-analysis-list"},
+  "spec": {
+    "canonicalName": "projectbrain.analysis.list",
+    "version": "1.0.0",
+    "connectorType": "projectbrain",
+    "description": "List recent server-side repository analysis jobs for the current caller.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 25}},
+      "additionalProperties": false
+    },
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 30000, "maxOutputBytes": 65536, "maxItems": 25},
+    "redactionProfile": "documents",
+    "requiredScopes": ["project:{project}:read"]
+  }
+}

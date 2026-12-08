@@ -1,0 +1,13 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1", "kind": "ToolManifest",
+  "metadata": {"name": "Gitea Pull Request Feedback", "slug": "gitea-pull-request-feedback"},
+  "spec": {
+    "canonicalName": "gitea.pullrequest.feedback", "version": "1.3.0", "connectorType": "gitea",
+    "description": "Read review decisions and bounded inline feedback for one pull request.",
+    "riskClass": "R1", "readOnly": true, "idempotent": true,
+    "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"repositoryRef": {"type": "string"}, "number": {"type": "integer", "minimum": 1}}, "required": ["repositoryRef", "number"]},
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 15000, "maxOutputBytes": 262144, "maxItems": 100},
+    "redactionProfile": "documents", "requiredScopes": ["project:{project}:read"]
+  }
+}

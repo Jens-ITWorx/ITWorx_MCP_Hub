@@ -1,0 +1,124 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Unraid Storage List",
+    "slug": "unraid-storage-list"
+  },
+  "spec": {
+    "canonicalName": "unraid.storage.list",
+    "version": "1.0.0",
+    "connectorType": "unraid",
+    "description": "List registered storage summaries without arbitrary host path access.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 25
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500,
+          "default": null
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "storageRef": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "mountClass": {
+                "enum": [
+                  "array",
+                  "pool",
+                  "cache",
+                  "other"
+                ]
+              },
+              "totalBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "usedBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "availableBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "status": {
+                "type": "string",
+                "maxLength": 100
+              }
+            },
+            "required": [
+              "storageRef",
+              "label",
+              "mountClass",
+              "totalBytes",
+              "usedBytes",
+              "availableBytes",
+              "status"
+            ]
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "items",
+        "nextCursor",
+        "truncated",
+        "generatedAt"
+      ]
+    },
+    "limits": {
+      "timeoutMs": 10000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "metadata",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

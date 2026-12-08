@@ -1,0 +1,60 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "ProjectBrain Documentation Save",
+    "slug": "projectbrain-documentation-save"
+  },
+  "spec": {
+    "canonicalName": "projectbrain.documentation.save",
+    "version": "1.2.0",
+    "connectorType": "projectbrain",
+    "description": "Save a reviewable documentation draft in ProjectBrain.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "project_id",
+        "title",
+        "content"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "content": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 50000
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "default": "design document"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 120000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

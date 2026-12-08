@@ -1,0 +1,39 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ConnectorTemplate",
+  "metadata": {
+    "name": "Database Metadata Default",
+    "slug": "database-metadata-default"
+  },
+  "spec": {
+    "connectorType": "database",
+    "image": "local-build://connector-database",
+    "transport": "streamable-http",
+    "credentialReferences": [
+      "docker-secret://project_database_readonly_dsn"
+    ],
+    "allowedNetworkTargets": [
+      "catalog-project-binding://database"
+    ],
+    "configuration": {
+      "mode": "metadata-only",
+      "statementTimeoutMs": 3000,
+      "maxRows": 100,
+      "allowSchemas": [],
+      "denySchemas": [
+        "pg_catalog",
+        "information_schema"
+      ],
+      "allowAdHocQueries": false
+    },
+    "health": {
+      "path": "/health/ready",
+      "intervalSeconds": 30,
+      "failureThreshold": 3
+    },
+    "defaultRiskClasses": [
+      "R0",
+      "R1"
+    ]
+  }
+}

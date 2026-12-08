@@ -1,0 +1,12 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1", "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Finding Investigation Get", "slug": "projectbrain-finding-investigation-get"},
+  "spec": {
+    "canonicalName": "projectbrain.finding.investigation.get", "version": "1.0.0", "connectorType": "projectbrain",
+    "description": "Read the bounded evidence, conclusion and linked delivery for one finding investigation.",
+    "riskClass": "R1", "readOnly": true, "idempotent": true,
+    "inputSchema": {"type": "object", "properties": {"investigation_id": {"type": "string", "minLength": 1}}, "required": ["investigation_id"], "additionalProperties": false},
+    "outputSchema": {"type": "object"}, "limits": {"timeoutMs": 30000, "maxOutputBytes": 262144, "maxItems": 1},
+    "redactionProfile": "documents", "requiredScopes": ["project:{project}:read"]
+  }
+}

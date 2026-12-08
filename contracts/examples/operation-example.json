@@ -1,0 +1,16 @@
+{
+  "operationId": "op_01JEXAMPLE000001",
+  "type": "deployment.redeploy",
+  "project": "vacatureradar",
+  "environment": "prod",
+  "requestedBy": "user:example",
+  "clientId": "client:example",
+  "state": "planned",
+  "riskClass": "R3",
+  "planHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "createdAt": "2026-08-01T10:00:00+02:00",
+  "expiresAt": "2026-08-01T10:15:00+02:00",
+  "startedAt": null,
+  "finishedAt": null,
+  "resultSummary": null
+}

@@ -1,0 +1,16 @@
+interface:
+  display_name: "ITWorx Repository Engineer"
+  short_description: "Safely deliver Gitea repository changes"
+  brand_color: "#3056D3"
+  default_prompt: "Use $repository-engineer to implement this change in my registered Gitea repository, validate it, and prepare it for review."
+
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "itworx-gitea"
+      description: "Governed ITWorx Gitea repository engineering tools"
+      transport: "streamable_http"
+      url: "https://mcp.example.com/mcp/gitea-all/prod"
+
+policy:
+  allow_implicit_invocation: true

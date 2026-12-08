@@ -1,0 +1,15 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ConnectorTemplate",
+  "metadata": {"name": "Knowledge Hub reviewed intake", "slug": "ingestion-default"},
+  "spec": {
+    "connectorType": "ingestion",
+    "image": "local-build://connector-ingestion",
+    "transport": "streamable-http",
+    "credentialReferences": ["docker-secret://knowledge_hub_ingestion_token"],
+    "allowedNetworkTargets": ["config://KNOWLEDGE_HUB_ENDPOINT"],
+    "configuration": {"maxFiles": 5, "maxFileBytes": 10485760, "maxTotalBytes": 26214400, "workspaceReadEnabled": false, "reviewRequired": true},
+    "health": {"path": "/health/ready", "intervalSeconds": 30, "failureThreshold": 3},
+    "defaultRiskClasses": ["R1", "R2"]
+  }
+}

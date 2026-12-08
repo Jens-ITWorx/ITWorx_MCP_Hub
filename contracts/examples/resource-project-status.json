@@ -1,0 +1,21 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ResourceManifest",
+  "metadata": {
+    "name": "Project Status",
+    "slug": "project-status"
+  },
+  "spec": {
+    "uriTemplate": "itworx-project://{project}/{environment}/status",
+    "connectorType": "control",
+    "mimeTypes": [
+      "application/json"
+    ],
+    "riskClass": "R1",
+    "maxBytes": 65536,
+    "redactionProfile": "metadata",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "CapabilityPack",
+  "metadata": {"name": "Knowledge Hub reviewed intake", "slug": "knowledge-intake"},
+  "spec": {
+    "description": "Read and compare Knowledge Hub content, then submit bounded document proposals for human review; no publication capability.",
+    "allowedRiskClasses": ["R1", "R2"],
+    "scopeTemplates": ["project:{project}:read", "project:{project}:write"],
+    "toolAllowPatterns": ["knowledge.ingestion.search", "knowledge.ingestion.context", "knowledge.ingestion.extract", "knowledge.workspace.roots", "knowledge.workspace.children", "knowledge.workspace.page", "knowledge.ingestion.analyze", "knowledge.ingestion.text_proposal", "knowledge.ingestion.submit", "knowledge.ingestion.status"],
+    "toolDenyPatterns": ["*.publish", "*.approve", "*.delete"],
+    "environmentConstraints": {"productionWrites": true}
+  }
+}

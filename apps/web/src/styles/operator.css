@@ -1,0 +1,63 @@
+/* Shared operator surfaces; component-specific shell/workflows follow. */
+.dashboard, .dashboard > *, .dashboard-columns > * { min-width: 0; }
+.inbox-expand { margin-top: 12px; }
+.hero-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.hero-meta strong { margin: 0; }
+.freshness { display: inline-flex; align-items: center; gap: 6px; font: 11px/1.5 var(--font-mono); color: var(--ink-dim); }
+.freshness::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--status-success); }
+.freshness-stale::before, .freshness-disconnected::before { background: var(--status-danger); }
+.freshness-refreshing::before, .freshness-paused::before { background: var(--ink-faint); }
+.signal-next-step { display: inline-flex; gap: 6px; align-items: center; margin-top: 8px; color: var(--accent); font-size: 12px; font-weight: 600; }
+.exception-item > div { min-width: 0; overflow-wrap: anywhere; }
+.exception-item .signal-time { font-size: 10px; }
+.operations-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.operations-overview .panel-heading { gap: 18px; }
+.recovery-record { display: grid; grid-template-columns: minmax(130px, .4fr) 1fr; gap: 10px 16px; font-size: 12px; }
+.recovery-record dt { color: var(--ink-faint); }
+.recovery-record dd { margin: 0; overflow-wrap: anywhere; }
+[id^="operations-"] { scroll-margin-top: 20px; }
+.alert-list .signal-next-step { grid-column: 1 / -1; }
+.trend-chart { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 3px; overflow: visible; }
+.trend-column { border: 0; padding: 0; min-width: 0; background: transparent; color: var(--paper); cursor: pointer; border-radius: 3px; }
+.trend-column[aria-pressed="true"] { background: var(--surface-2); outline: 1px solid var(--accent); }
+.trend-column small { font-size: 8px; }
+.trend-detail { min-height: 36px; margin-top: 12px !important; overflow-wrap: anywhere; }
+.mobile-trend, .mobile-client-actions { display: none; }
+.desktop-client-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.client-actions { align-items: flex-start; }
+.metric-card strong, .metric-card p { overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .table-controls { display: none; }
+  .desktop-client-actions, .desktop-trend { display: none; }
+  .mobile-client-actions, .mobile-trend { display: block; }
+  .mobile-client-actions { flex: 1; }
+  .mobile-client-actions summary { display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 4px; color: var(--paper); font-size: 12px; cursor: pointer; }
+  .mobile-client-actions summary::after { content: "+"; margin-left: 8px; }
+  .mobile-client-actions[open] summary::after { content: "−"; }
+  .mobile-client-actions > div { display: grid; gap: 8px; padding-top: 8px; }
+  .mobile-trend .trend-chart { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; padding-inline: 0; }
+  .mobile-trend .trend-column { min-height: 44px; }
+  .mobile-trend .trend-column small { font-size: 9px; }
+  .recovery-record { grid-template-columns: 1fr; gap: 4px; }
+  .recovery-record dd { margin-bottom: 10px; }
+  .operations-actions { justify-content: flex-start; width: 100%; }
+  .operations-actions .button { flex: 1; }
+  .button, .filter-clear, .tab, .theme-toggle button, .panel-heading a { min-height: 44px; }
+  .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .panel-heading a { display: inline-flex; align-items: center; }
+  .filter-clear { min-width: 44px; }
+  .filter-input-wrap input { padding-right: 48px; }
+  input, select, textarea { font-size: 16px; }
+  .exception-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .exception-action .status { font-size: 10px; padding-inline: 7px; }
+}
+
+/* Content, rather than a device label, sets the metric wrapping threshold. */
+@media (max-width: 480px) {
+  .metric-grid, .secondary-grid { grid-template-columns: 1fr; }
+  .metric-card { min-height: 102px; }
+}
+
+.client-created-notice { margin: 0 0 1rem; flex-wrap: wrap; overflow-wrap: anywhere; }
+.client-created-notice a, .client-created-notice button { display: inline-flex; align-items: center; min-height: 44px; padding: .5rem .75rem; }

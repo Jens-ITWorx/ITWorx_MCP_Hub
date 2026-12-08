@@ -1,0 +1,12 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1", "kind": "ToolManifest",
+  "metadata": {"name": "ProjectBrain Portfolio Get", "slug": "projectbrain-portfolio-get"},
+  "spec": {
+    "canonicalName": "projectbrain.portfolio.get", "version": "1.0.0", "connectorType": "projectbrain",
+    "description": "Read a compact portfolio-wide control-plane summary with coverage, findings, approvals, worker state and priorities.",
+    "riskClass": "R1", "readOnly": true, "idempotent": true,
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+    "outputSchema": {"type": "object"}, "limits": {"timeoutMs": 30000, "maxOutputBytes": 131072, "maxItems": 50},
+    "redactionProfile": "documents", "requiredScopes": ["project:{project}:read"]
+  }
+}

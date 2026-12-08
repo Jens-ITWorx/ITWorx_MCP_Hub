@@ -1,0 +1,15 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ConnectorTemplate",
+  "metadata": {"name": "ProjectBrain governed connector", "slug": "projectbrain-default"},
+  "spec": {
+    "connectorType": "projectbrain",
+    "image": "local-build://connector-projectbrain",
+    "transport": "streamable-http",
+    "credentialReferences": ["docker-secret://projectbrain_hub_service_token"],
+    "allowedNetworkTargets": ["config://PROJECTBRAIN_ENDPOINT"],
+    "configuration": {"readOnly": false, "writeMode": "review-and-pr-first", "requestTimeoutSeconds": 30, "maxResponseBytes": 8388608},
+    "health": {"path": "/health/ready", "intervalSeconds": 30, "failureThreshold": 3},
+    "defaultRiskClasses": ["R0", "R1", "R2"]
+  }
+}

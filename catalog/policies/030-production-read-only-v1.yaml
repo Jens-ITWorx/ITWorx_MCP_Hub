@@ -1,0 +1,24 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "Policy",
+  "metadata": {
+    "name": "030 Production Destructive Deny V1.1",
+    "slug": "030-production-destructive-deny-v1-1"
+  },
+  "spec": {
+    "priority": 30,
+    "description": "Reject administrative and unknown operations in production; bounded project-scoped R2/R3 operations require separate explicit allows.",
+    "match": {
+      "environmentClassifications": [
+        "production"
+      ],
+      "riskClasses": [
+        "R4",
+        "RX"
+      ]
+    },
+    "conditions": {},
+    "decision": "deny_and_alert",
+    "terminal": true
+  }
+}

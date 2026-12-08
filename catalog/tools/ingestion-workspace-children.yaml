@@ -1,0 +1,29 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {"name": "Knowledge Hub Page Children", "slug": "ingestion-workspace-children"},
+  "spec": {
+    "canonicalName": "knowledge.workspace.children",
+    "connectorToolName": "get_workspace_children",
+    "exposedNames": ["get_workspace_children"],
+    "version": "1.0.0",
+    "connectorType": "ingestion",
+    "description": "Browse one cursor-paged child slice beneath a selected Knowledge Hub page. Use this to locate a destination; workspace reads require explicit server opt-in.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "parent_page_id": {"type": "string", "format": "uuid"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+        "cursor": {"type": ["string", "null"], "maxLength": 500}
+      },
+      "required": ["parent_page_id"]
+    },
+    "outputSchema": {"type": "object"},
+    "limits": {"timeoutMs": 30000, "maxOutputBytes": 131072, "maxItems": 100},
+    "redactionProfile": "documents",
+    "requiredScopes": ["project:{project}:read"]
+  }
+}

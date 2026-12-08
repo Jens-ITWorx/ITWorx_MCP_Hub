@@ -1,0 +1,13 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "CapabilityPack",
+  "metadata": {"name": "ProjectBrain Operator", "slug": "projectbrain-operator"},
+  "spec": {
+    "description": "Durable project context, review-safe memory, governed feature delivery and execution feedback through ProjectBrain.",
+    "allowedRiskClasses": ["R0", "R1", "R2"],
+    "scopeTemplates": ["project:{project}:read", "project:{project}:write"],
+    "toolAllowPatterns": ["projectbrain.*"],
+    "toolDenyPatterns": ["projectbrain.*.admin", "projectbrain.*.force*"],
+    "environmentConstraints": {"productionWrites": true}
+  }
+}
