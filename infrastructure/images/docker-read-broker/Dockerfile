@@ -4,12 +4,6 @@ FROM python:3.13.16-alpine3.24@sha256:2d9aefe2fef018a7eb2c13064c89c71929800fd2e5
 COPY infrastructure/images/install-base-security-updates.sh /tmp/install-base-security-updates.sh
 RUN sh /tmp/install-base-security-updates.sh \
     && rm /tmp/install-base-security-updates.sh
-# CVE-2026-85091 and CVE-2026-107891: the pinned base has zlib 1.3.2-r0 and
-# musl-utils 1.2.6-r2. Take Alpine 3.24's fixed packages (minimums, not exact
-# pins) and fail the build if either is not installed.
-RUN apk add --no-cache --upgrade 'zlib>=1.3.2-r1' 'musl-utils>=1.2.6-r3' \
-    && apk info --exists 'zlib>=1.3.2-r1' \
-    && apk info --exists 'musl-utils>=1.2.6-r3'
 
 ARG GIT_REVISION
 ARG GIT_SOURCE_TREE

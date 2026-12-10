@@ -75,7 +75,12 @@ test.describe("operator workflow details", () => {
     await expect(page.getByText("OAuth scopes", { exact: true })).toBeVisible();
     await expect(page.getByText(/External verification still required/)).toBeVisible();
     await expect(page.getByRole("button", { name: "Record Hub checks" })).toBeEnabled();
+    const verification = page.waitForResponse((response) => (
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/client-management/${created.client.id}/verify`
+    ));
     await page.getByRole("button", { name: "Record Hub checks" }).click();
+    expect((await verification).ok()).toBe(true);
 
     await expect(page.locator(".onboarding-check-recorded")).toContainText("Hub checks were recorded");
     await expect(page.getByText(/does not mark external OAuth grants or MCP discovery as complete/)).toBeVisible();

@@ -19,7 +19,7 @@ def test_web_harness_configures_both_upstream_dependencies(tmp_path) -> None:
     (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
     with (
         patch("tests.e2e.harness.os.environ", {}),
-        patch("tests.e2e.harness.web_runtime.build_app") as build,
+        patch("services.runtime.web.build_app") as build,
         patch("tests.e2e.harness.generate_local_tls_material") as tls,
         patch("tests.e2e.harness.uvicorn.run") as serve,
     ):

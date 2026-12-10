@@ -143,7 +143,7 @@ def _fixture(root: Path) -> tuple[dict[str, str], dict[str, bytes]]:
         "MOBILITYOPS_PROJECTS_JSON": json.dumps(["mobilityops"]),
         "PROJECTBRAIN_ENDPOINT": "https://projectbrain.itworx.test",
         "PROJECTBRAIN_PROJECTS": "gitea-all",
-        "APPOPS_ENDPOINT": "http://198.18.10.150:1216",
+        "APPOPS_ENDPOINT": "http://198.19.0.10:1216",
         "APPOPS_PROJECTS": "server-ops",
         "NPM_NETWORK_NAME": "npm-production",
         # Single public hostname (see infrastructure/nginx-proxy-manager/ROUTING.md):

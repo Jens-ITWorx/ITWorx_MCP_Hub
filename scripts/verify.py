@@ -136,17 +136,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Offline preflight: {error}", file=sys.stderr)
             return 2
     validate_metadata()
-    run(
-        "Generated platform status",
-        [sys.executable, "scripts/render_platform_status.py", "--check"],
-    )
     python_quality_files = [
         "services/runtime/project_reconcile.py",
         "services/runtime/reconcile_lock.py",
         "tests/test_project_reconcile.py",
         "tests/test_reconcile_lock.py",
-        "scripts/render_platform_status.py",
-        "tests/test_platform_status.py",
         "scripts/check_regression_coverage.py",
         "services/runtime/platform_readiness.py",
         "services/runtime/platform_operations.py",
@@ -214,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         "tests/test_gitea_connector.py",
         "tests/test_appops_connector.py",
         "tests/test_docker_read_broker.py",
+        "tests/test_servicemap_inventory_broker.py",
         "tests/test_unraid_connector.py",
         "tests/test_wp110_governance.py",
         "tests/test_contextforge.py",
@@ -233,7 +228,6 @@ def main(argv: list[str] | None = None) -> int:
         "tests/test_postgres_acceptance.py",
         "tests/test_wp150_operations.py",
         "tests/test_wp160_security.py",
-        "tests/test_wp170_release.py",
         "tests/test_wp220_manifest.py",
         "tests/test_wp220_export.py",
         "tests/test_wp220_release_record.py",
@@ -344,6 +338,7 @@ def main(argv: list[str] | None = None) -> int:
         "services/docker_read_broker/__init__.py",
         "services/docker_read_broker/broker.py",
         "services/docker_read_broker/server.py",
+        "services/docker_read_broker/servicemap_issuer.py",
         "services/control_api/catalog/__init__.py",
         "services/control_api/catalog/loader.py",
         "services/control_api/catalog/models.py",
@@ -424,7 +419,6 @@ def main(argv: list[str] | None = None) -> int:
                 "--explicit-package-bases",
                 "scripts/audit_projectbrain_contracts.py",
                 "scripts/check_regression_coverage.py",
-                "scripts/render_platform_status.py",
                 "services/runtime/platform_readiness.py",
                 "services/runtime/platform_operations.py",
                 "services/runtime/project_reconcile.py",

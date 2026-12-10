@@ -8,14 +8,14 @@ test.describe("authentication", () => {
     // No management chrome or data leaks before authentication.
     await expect(page.getByRole("navigation", { name: "Primary navigation" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Open platform settings" })).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Governed MCP, with the current signal first." })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Operational overview" })).toHaveCount(0);
   });
 
   test("a real PKCE/BFF login lands on an authenticated dashboard with real data", async ({ page }) => {
     await loginAs(page, "hub-viewer");
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByText("Authenticated", { exact: true })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Governed MCP, with the current signal first." })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Operational overview" })).toBeVisible();
     // Assert a real bounded dashboard row without depending on catalog ordering.
     const snapshot = await (await page.request.get("/api/dashboard")).json();
     expect(snapshot.projects.length).toBeGreaterThan(0);
@@ -27,7 +27,7 @@ test.describe("authentication", () => {
     await page.goto("/settings");
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page.getByRole("heading", { name: "Inspect your governed MCP estate." })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Governed MCP, with the current signal first." })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Operational overview" })).toHaveCount(0);
   });
 
   test("an invalidated session cookie safely falls back to the sign-in panel, not stale data", async ({
@@ -35,7 +35,7 @@ test.describe("authentication", () => {
     context,
   }) => {
     await loginAs(page, "hub-viewer");
-    await expect(page.getByRole("heading", { name: "Governed MCP, with the current signal first." })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Operational overview" })).toBeVisible();
 
     const cookies = await context.cookies();
     const sessionCookie = cookies.find((cookie) => cookie.name === "hub_session");
@@ -45,7 +45,7 @@ test.describe("authentication", () => {
     await page.reload();
     await expect(page.getByRole("heading", { name: "Inspect your governed MCP estate." })).toBeVisible();
     // The stale dashboard from before tampering must not still be showing.
-    await expect(page.getByRole("heading", { name: "Governed MCP, with the current signal first." })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Operational overview" })).toHaveCount(0);
   });
 
   test("a mutating request with a missing CSRF token is safely rejected, not silently accepted", async ({

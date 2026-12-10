@@ -542,7 +542,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(folder["regex"], "^itworx-mcp-hub-")
         self.assertEqual(set(folder["containers"]), expected_containers)
         self.assertTrue(folder["settings"]["folder_webui"])
-        self.assertEqual(folder["settings"]["folder_webui_url"], "http://198.18.10.150:1100")
+        self.assertEqual(folder["settings"]["folder_webui_url"], "http://[IP]:[PORT:1100]")
         self.assertEqual(folder["icon"], "https://mcp.example.com/itworx-mcp-hub-icon.png")
 
         icon_path = ROOT / "apps" / "web" / "public" / "itworx-mcp-hub-icon.png"

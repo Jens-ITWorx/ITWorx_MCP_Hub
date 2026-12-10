@@ -6,16 +6,19 @@ import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from threading import BoundedSemaphore
 
 from packages.hub_runtime import SecretFileError, read_secret_file
 
 from .broker import (
+    SERVICEMAP_INVENTORY_AUDIENCE,
     BrokerApp,
     BrokerError,
     DockerBackend,
     DockerEngineBackend,
     Registration,
     RegistrationStore,
+    ServiceMapInventoryApp,
     ServiceTokenVerifier,
     make_handler,
 )
@@ -93,14 +96,52 @@ def _load_registrations(backend: DockerBackend) -> RegistrationStore:
 
 if __name__ == "__main__":
     from http.server import ThreadingHTTPServer
+    from socket import socket
 
-    backend = DockerEngineBackend()
-    application = BrokerApp(
-        backend,
-        _load_registrations(backend),
-        ServiceTokenVerifier(_read_secret()),
-    )
-    ThreadingHTTPServer(
+    class ServiceMapServer(ThreadingHTTPServer):
+        request_queue_size = 16
+        slots = BoundedSemaphore(4)
+
+        def get_request(self) -> tuple[socket, tuple[str, int]]:
+            request, address = super().get_request()
+            request.settimeout(5.0)
+            return request, address
+
+        def process_request(
+            self, request: socket | tuple[bytes, socket], client_address: tuple[str, int]
+        ) -> None:
+            if not self.slots.acquire(blocking=False):
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                self.slots.release()
+                raise
+
+        def process_request_thread(
+            self, request: socket | tuple[bytes, socket], client_address: tuple[str, int]
+        ) -> None:
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                self.slots.release()
+
+    mode = os.getenv("BROKER_MODE", "registered")
+    if mode == "servicemap-inventory":
+        application: BrokerApp = ServiceMapInventoryApp(
+            DockerEngineBackend(timeout=1.0),
+            ServiceTokenVerifier(_read_secret(), audience=SERVICEMAP_INVENTORY_AUDIENCE),
+        )
+    elif mode == "registered":
+        backend = DockerEngineBackend()
+        application = BrokerApp(
+            backend, _load_registrations(backend), ServiceTokenVerifier(_read_secret())
+        )
+    else:
+        raise SystemExit("unsupported Docker broker mode")
+    server = ServiceMapServer if mode == "servicemap-inventory" else ThreadingHTTPServer
+    server(
         ("0.0.0.0", int(os.getenv("BROKER_PORT", "8080"))),  # noqa: S104
         make_handler(application),  # noqa: S104
     ).serve_forever()

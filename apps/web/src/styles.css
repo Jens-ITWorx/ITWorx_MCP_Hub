@@ -5,10 +5,7 @@
 @import "@fontsource/jetbrains-mono/latin-400.css";
 @import "@fontsource/jetbrains-mono/latin-500.css";
 
-/* Tokens -- derived from stitch_itworx_mcp_control_plane's
-   itworx_mcp_hub_design_system/DESIGN.md ("Cyber-Neutral" dark-first
-   observability palette). Token *names* are unchanged from the prior
-   iteration so no component markup needed to change, only values. */
+/* Design tokens: a dark-first, neutral observability palette. */
 :root {
   --surface-0: #0f131b;
   --surface-1: #181c24;
@@ -525,7 +522,7 @@ kbd { border: 1px solid var(--line); border-bottom-color: var(--ink-faint); bord
 .record-count { display: grid; min-width: 82px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); text-align: right; background: var(--surface-2); }
 .record-count strong { color: var(--paper-bright); font-size: 17px; font-variant-numeric: tabular-nums; }
 .record-count small { color: var(--ink-faint); font: 8.5px/1.4 var(--font-mono); text-transform: uppercase; letter-spacing: .05em; }
-.resource-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin: 19px 0 16px; }
+.resource-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 18px; margin: 19px 0 16px; }
 .filter-field { flex: 1; max-width: 540px; }
 .filter-input-wrap { display: flex; align-items: center; gap: 9px; min-height: 42px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-0); color: var(--ink-faint); transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease; }
 .filter-input-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }

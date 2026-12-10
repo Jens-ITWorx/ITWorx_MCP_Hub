@@ -151,11 +151,18 @@ def test_current_pins_match_actual_controller_security_qualification() -> None:
     assert pending["published"] is False and pending["composePinChanged"] is False
     assert set(pending["newRecipeSha256"]) == set(pending["oldRecipeSha256"])
     assert set(pending["newRecipeSha256"]) <= set(delta["newRecipeSha256"])
+    successor = json.loads(
+        (ROOT / "evidence/WP-400/20261126-operator-release/postgres-security-base.json").read_text()
+    )
+    assert successor["published"] is False and successor["composePinChanged"] is False
+    assert set(successor["newRecipeSha256"]) == set(successor["oldRecipeSha256"])
+    assert set(successor["newRecipeSha256"]) <= set(pending["newRecipeSha256"])
     for recipe_path, new_sha in delta["newRecipeSha256"].items():
         current = subprocess.check_output(["git", "show", "HEAD:" + recipe_path], cwd=ROOT)  # noqa: S603,S607 - fixed reviewed recipe blob paths
-        if recipe_path in pending["newRecipeSha256"]:
-            assert pending["oldRecipeSha256"][recipe_path] == new_sha
-            new_sha = pending["newRecipeSha256"][recipe_path]
+        for change in (pending, successor):
+            if recipe_path in change["newRecipeSha256"]:
+                assert change["oldRecipeSha256"][recipe_path] == new_sha
+                new_sha = change["newRecipeSha256"][recipe_path]
         assert hashlib.sha256(current).hexdigest() == new_sha
     assert delta["qualifiedBuild"] == {
         "revision": revision,

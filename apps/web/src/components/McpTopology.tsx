@@ -1,4 +1,5 @@
 import type { Health } from "../contracts";
+import { Icon } from "./Icon";
 
 type TopologyProps = {
   hub?: Health;
@@ -23,25 +24,30 @@ function shortConnectorName(name: string): string {
   return name.length > 13 ? `${name.slice(0, 12)}…` : name;
 }
 
-export function McpTopology({ hub = "healthy", gateway = "healthy", connectors = [], compact = false }: TopologyProps) {
-  const targets = connectors.length
-    ? connectors.slice(0, 3).map((connector) => ({ label: shortConnectorName(connector.name), state: connector.state }))
-    : [
-        { label: "Gitea", state: "healthy" as const },
-        { label: "Knowledge", state: "healthy" as const },
-        { label: "Unraid", state: "healthy" as const },
-      ];
-  const hiddenTargets = Math.max(0, connectors.length - targets.length);
-  const description = `Client requests pass through a ${labels[hub]} policy boundary and a ${labels[gateway]} MCP gateway to ${connectors.length || 3} scoped connector${(connectors.length || 3) === 1 ? "" : "s"}.`;
+export function McpTopology({ hub = "unknown", gateway = "unknown", connectors, compact = false }: TopologyProps) {
+  const illustrative = connectors === undefined;
+  const routes = connectors ?? [{ name: "Scoped tool", state: "unknown" as const }];
+  const visible = routes.slice(0, 3);
+  const targets = visible.map((connector, index) => ({
+    label: shortConnectorName(connector.name),
+    state: connector.state,
+    centerY: 122 + (index - (visible.length - 1) / 2) * 74,
+  }));
+  const hiddenTargets = routes.length - targets.length;
+  const routeCount = `${routes.length} registered route${routes.length === 1 ? "" : "s"}`;
+  const description = illustrative
+    ? "Only tools allowed for the caller’s project and environment can receive a request."
+    : `Policy gate ${labels[hub]} · Gateway ${labels[gateway]} · ${routeCount}.`;
+  const paths = ["M126 122H202", "M332 122H390", ...targets.map(({ centerY }) => `M506 122H524V${centerY}H542`)];
 
   return (
     <figure className={compact ? "topology topology-compact" : "topology"} aria-label="Governed MCP request path">
       <div className="topology-head">
         <span><span className={`signal-dot signal-${hub}`} aria-hidden="true" />Governed request path</span>
-        <small>{connectors.length ? `${connectors.length} live routes` : "Deny by default"}</small>
+        <small>{illustrative ? "Deny by default" : routeCount}</small>
       </div>
       <div className="topology-canvas" aria-hidden="true">
-        <svg viewBox="0 0 620 244" preserveAspectRatio="xMidYMid meet">
+        <svg viewBox="0 0 682 244" preserveAspectRatio="xMidYMid meet">
           <defs>
             <linearGradient id="flow-gradient" x1="0" x2="1">
               <stop offset="0" stopColor="currentColor" stopOpacity="0.18" />
@@ -51,22 +57,14 @@ export function McpTopology({ hub = "healthy", gateway = "healthy", connectors =
           </defs>
 
           <g className="topology-links">
-            <path d="M118 122H202" />
-            <path d="M318 122H390" />
-            <path d="M494 122H524V48H542" />
-            <path d="M494 122H542" />
-            <path d="M494 122H524V196H542" />
+            {paths.map((d) => <path key={d} d={d} />)}
           </g>
           <g className="topology-flow">
-            <path d="M118 122H202" />
-            <path d="M318 122H390" />
-            <path d="M494 122H524V48H542" />
-            <path d="M494 122H542" />
-            <path d="M494 122H524V196H542" />
+            {paths.map((d) => <path key={d} d={d} />)}
           </g>
 
           <g className="topology-node topology-node-client">
-            <rect x="20" y="92" width="98" height="60" rx="10" />
+            <rect x="20" y="92" width="106" height="60" rx="10" />
             <circle cx="45" cy="115" r="8" />
             <path d="M34 140c2-8 6-11 11-11s9 3 11 11" />
             <text x="67" y="116">Client</text>
@@ -74,7 +72,7 @@ export function McpTopology({ hub = "healthy", gateway = "healthy", connectors =
           </g>
 
           <g className={`topology-node topology-node-${hub}`}>
-            <rect x="202" y="84" width="116" height="76" rx="10" />
+            <rect x="202" y="84" width="130" height="76" rx="10" />
             <path d="M228 105.5 240 110v9c0 8-4 13-12 17-8-4-12-9-12-17v-9l12-4.5Z" />
             <path d="m222 120 4 4 8-9" />
             <text x="250" y="112">Policy gate</text>
@@ -83,7 +81,7 @@ export function McpTopology({ hub = "healthy", gateway = "healthy", connectors =
           </g>
 
           <g className={`topology-node topology-node-${gateway}`}>
-            <rect x="390" y="84" width="104" height="76" rx="10" />
+            <rect x="390" y="84" width="116" height="76" rx="10" />
             <circle cx="416" cy="122" r="13" />
             <circle cx="416" cy="122" r="4" />
             <text x="438" y="116">Gateway</text>
@@ -92,10 +90,10 @@ export function McpTopology({ hub = "healthy", gateway = "healthy", connectors =
           </g>
 
           {targets.map((target, index) => {
-            const y = [28, 102, 176][index] ?? 102;
+            const y = target.centerY - 20;
             return (
               <g className={`topology-target topology-node-${target.state}`} key={`${target.label}-${index}`}>
-                <rect x="542" y={y} width="70" height="40" rx="8" />
+                <rect x="542" y={y} width="132" height="40" rx="8" />
                 <circle className="topology-state" cx="555" cy={y + 20} r="4" />
                 <text x="565" y={y + 24}>{target.label}</text>
               </g>
@@ -105,18 +103,18 @@ export function McpTopology({ hub = "healthy", gateway = "healthy", connectors =
       </div>
       <div className="topology-mobile-flow" aria-hidden="true">
         <div className="topology-mobile-node">
-          <span className="topology-mobile-mark">C</span>
+          <span className="topology-mobile-mark"><Icon name="clients" size={17} /></span>
           <span><strong>Client</strong><small>Codex / MCP</small></span>
         </div>
         <span className="topology-mobile-link" />
         <div className={`topology-mobile-node topology-node-${hub}`}>
-          <span className="topology-mobile-mark">P</span>
+          <span className="topology-mobile-mark"><Icon name="policies" size={17} /></span>
           <span><strong>Policy gate</strong><small>Scope + identity</small></span>
           <i className="topology-state" />
         </div>
         <span className="topology-mobile-link" />
         <div className={`topology-mobile-node topology-node-${gateway}`}>
-          <span className="topology-mobile-mark">G</span>
+          <span className="topology-mobile-mark"><Icon name="servers" size={17} /></span>
           <span><strong>Gateway</strong><small>ContextForge</small></span>
           <i className="topology-state" />
         </div>

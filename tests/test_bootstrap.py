@@ -202,6 +202,7 @@ class BootstrapTests(unittest.TestCase):
                 "services/docker_read_broker/__init__.py",
                 "services/docker_read_broker/broker.py",
                 "services/docker_read_broker/server.py",
+                "services/docker_read_broker/servicemap_issuer.py",
                 "services/control_api/persistence/db.py",
                 "services/control_api/persistence/models.py",
                 "services/control_api/persistence/repositories.py",

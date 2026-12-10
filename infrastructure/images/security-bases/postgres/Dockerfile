@@ -66,6 +66,9 @@ LABEL org.itworx.gosu.go.version="go1.26.10" \
       org.itworx.security-base.musl-utils.version="1.2.6-r3" \
       org.itworx.security-base.krb5-libs.version="1.22.3-r0" \
       org.itworx.security-base.libxslt.version="1.1.43-r4" \
+      org.itworx.security-base.busybox.version="1.37.0-r32" \
+      org.itworx.security-base.openssl.version="3.5.10-r0" \
+      org.itworx.security-base.libxml2.version="2.13.9-r5" \
       org.itworx.gosu.go.archive.sha256="ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5"
 COPY --from=gosu-build --chmod=0755 /out/bin/gosu /usr/local/bin/gosu
 COPY --from=gosu-build /out/licenses/ /usr/share/doc/gosu/licenses/
@@ -82,9 +85,18 @@ RUN set -eux; \
     apk add --no-cache --upgrade 'brotli-libs=1.2.1-r0'; \
     apk add --no-cache 'libcurl=8.23.0-r0' 'zlib=1.4-r0' 'musl-utils=1.2.6-r3' \
         'krb5-libs=1.22.3-r0' 'libxslt=1.1.43-r4'; \
+    apk add --no-cache --upgrade \
+        'busybox=1.37.0-r32' 'busybox-binsh=1.37.0-r32' 'ssl_client=1.37.0-r32' \
+        'libcrypto3=3.5.10-r0' 'libssl3=3.5.10-r0' 'libxml2=2.13.9-r5'; \
     apk info --exists 'brotli-libs=1.2.1-r0' >/dev/null; \
     apk info --exists 'libcurl=8.23.0-r0' >/dev/null; \
     apk info --exists 'zlib=1.4-r0' >/dev/null; \
     apk info --exists 'musl-utils=1.2.6-r3' >/dev/null; \
     apk info --exists 'krb5-libs=1.22.3-r0' >/dev/null; \
-    apk info --exists 'libxslt=1.1.43-r4' >/dev/null
+    apk info --exists 'libxslt=1.1.43-r4' >/dev/null; \
+    apk info --exists 'busybox=1.37.0-r32' >/dev/null; \
+    apk info --exists 'busybox-binsh=1.37.0-r32' >/dev/null; \
+    apk info --exists 'ssl_client=1.37.0-r32' >/dev/null; \
+    apk info --exists 'libcrypto3=3.5.10-r0' >/dev/null; \
+    apk info --exists 'libssl3=3.5.10-r0' >/dev/null; \
+    apk info --exists 'libxml2=2.13.9-r5' >/dev/null

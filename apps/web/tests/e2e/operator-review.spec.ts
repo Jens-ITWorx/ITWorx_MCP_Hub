@@ -21,20 +21,55 @@ test.describe("operator review regressions", () => {
   });
 
   test("catalog scope stays locked until an explicit apply finishes", async ({ page }) => {
+    const planHash = "a".repeat(64);
+    await page.setViewportSize({ width: 320, height: 800 });
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
-    await page.route("**/api/catalog/projects/*/preview", (route) => route.fulfill({ json: { valid: true, scope: "project", planHash: "a".repeat(64), changes: ["Review fixture change"], errors: [] } }));
-    await page.route("**/api/catalog/projects/*/apply", async (route) => { expect(route.request().postDataJSON()).toEqual({ planHash: "a".repeat(64) }); await pending; await route.fulfill({ json: { accepted: true, message: "Reviewed catalog apply completed" } }); });
+    await page.route("**/api/catalog/projects/*/preview", (route) => route.fulfill({ json: { valid: true, scope: "project", planHash, changes: ["Review fixture change"], errors: [] } }));
+    await page.route("**/api/catalog/projects/*/apply", async (route) => { expect(route.request().postDataJSON()).toEqual({ planHash }); await pending; await route.fulfill({ json: { accepted: true, message: "Reviewed catalog apply completed" } }); });
     await page.goto("/tools?project=ludarium");
     const workflow = page.locator(".workflow-panel").filter({ has: page.getByRole("heading", { name: "Catalog validation and preview" }) });
     await workflow.getByRole("button", { name: "Validate and preview" }).click();
+    const preview = workflow.locator(".diff-box");
+    await expect(preview.getByText("Project scope", { exact: true })).toBeVisible();
+    await expect(preview.getByText("ludarium", { exact: true })).toBeVisible();
+    await expect(preview.getByText("Plan hash", { exact: true })).toBeVisible();
+    await expect(preview.getByText(planHash, { exact: true })).toBeVisible();
     await workflow.getByRole("button", { name: "Apply approved catalog" }).click();
-    await page.getByRole("button", { name: "Confirm apply" }).click();
+    const confirmation = page.getByRole("dialog", { name: "Apply catalog changes?" });
+    await expect(confirmation.getByText("Project scope", { exact: true })).toBeVisible();
+    await expect(confirmation.getByText("ludarium", { exact: true })).toBeVisible();
+    await expect(confirmation.getByText("Plan hash", { exact: true })).toBeVisible();
+    await expect(confirmation.getByText(planHash, { exact: true })).toBeVisible();
+    expect(await confirmation.evaluate((dialog) => dialog.scrollWidth)).toBeLessThanOrEqual(
+      await confirmation.evaluate((dialog) => dialog.clientWidth),
+    );
+    await confirmation.getByRole("button", { name: "Confirm apply" }).click();
     await expect(workflow.getByRole("combobox", { name: "Project", exact: true })).toBeDisabled();
     await expect(workflow.getByRole("button", { name: "Applying…" })).toBeDisabled();
     release();
-    await expect(workflow.getByText("Reviewed catalog apply completed")).toBeVisible();
+    await expect(workflow.getByRole("status")).toHaveText("Reviewed catalog apply completed");
+    await expect(workflow.getByRole("button", { name: "Apply approved catalog" })).toHaveCount(0);
     await expect(workflow.getByRole("combobox", { name: "Project", exact: true })).toBeEnabled();
+  });
+
+  test("failed catalog revalidation retires the previously approved plan", async ({ page }) => {
+    const previewPath = "**/api/catalog/projects/*/preview";
+    await page.route(previewPath, (route) => route.fulfill({ json: {
+      valid: true, scope: "project", planHash: "b".repeat(64), changes: [], errors: [],
+    } }));
+    await page.goto("/tools?project=ludarium");
+    const workflow = page.locator(".workflow-panel").filter({ has: page.getByRole("heading", { name: "Catalog validation and preview" }) });
+    const validate = workflow.getByRole("button", { name: "Validate and preview" });
+    const apply = workflow.getByRole("button", { name: "Apply approved catalog" });
+    await validate.click();
+    await expect(apply).toBeEnabled();
+    await page.route(previewPath, (route) => route.fulfill({ status: 503 }));
+    await validate.click();
+    await expect(workflow.getByRole("alert")).toHaveText("The control API is unavailable.");
+    await expect(apply).toHaveCount(0);
+    await expect(workflow.getByText("Valid preview")).toHaveCount(0);
+    await expect(validate).toBeEnabled();
   });
 
   test("a pending client created after SPA navigation retains a visible resume path", async ({ page }) => {

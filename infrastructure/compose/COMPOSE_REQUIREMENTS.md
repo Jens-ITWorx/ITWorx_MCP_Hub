@@ -1,6 +1,6 @@
 # Docker Compose implementation requirements
 
-`docker-compose.blueprint.yml` is an executable architecture blueprint, not a release manifest. `WP-020` must replace every `:?` image variable with an exact tag **and digest**, build local images, and generate a validated production override.
+`docker-compose.blueprint.yml` is an executable architecture blueprint, not a release manifest. A release deployment replaces every `:?` image variable with an exact tag **and digest**, builds local images, and uses a validated production override.
 
 ## Compose project
 
@@ -26,7 +26,7 @@
 - `observability`: optional OTel Collector/Grafana stack if not reusing existing services;
 - `fake`: deterministic fake targets for clean-room acceptance.
 
-## Required generated outputs in WP-020
+## Required Compose outputs
 
 - `docker-compose.yml` or an equivalent production base;
 - Unraid-specific override;
@@ -37,7 +37,7 @@
 - image pin/digest inventory;
 - network and published-port assertion tests.
 
-## Production build-fallback (WP-200 / DIAG-02)
+## Production build-fallback
 
 `docker-compose.prod.yml` must cancel every owned service's inherited `build:`
 block using the Compose Specification's `!reset` YAML tag — `build: !reset

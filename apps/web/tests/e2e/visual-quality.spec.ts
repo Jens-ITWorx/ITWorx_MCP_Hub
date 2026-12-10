@@ -60,8 +60,16 @@ test.describe("product-quality interaction and composition", () => {
     for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(viewport);
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "Governed MCP, with the current signal first." })).toBeVisible();
+      await expect(page.getByRole("region", { name: "Operational overview" })).toBeVisible();
       await expect(page.getByLabel("Governed MCP request path")).toBeVisible();
+      if (viewport.width >= 768) {
+        const clippedLabels = await page.locator(".topology-target").evaluateAll((targets) => targets.filter((target) => {
+          const label = target.querySelector("text")!.getBoundingClientRect();
+          const box = target.querySelector("rect")!.getBoundingClientRect();
+          return label.right > box.right;
+        }).length);
+        expect(clippedLabels).toBe(0);
+      }
       const topbar = await page.locator(".topbar").boundingBox();
       expect(topbar?.y ?? Number.POSITIVE_INFINITY, `topbar position at ${viewport.width}px`).toBeLessThan(100);
       await expectNoPageOverflow(page);
@@ -70,6 +78,22 @@ test.describe("product-quality interaction and composition", () => {
         fullPage: false,
       });
     }
+  });
+
+  test("an empty, expired snapshot reports unknown availability and zero registered routes", async ({ page }) => {
+    await loginAs(page, "hub-viewer");
+    await page.route("**/api/dashboard", async (route) => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      await route.fulfill({ json: { ...snapshot, generatedAt: "2000-01-01T00:00:00Z", connectors: [] } });
+    });
+    await page.goto("/");
+    const summary = page.getByRole("region", { name: "Operational overview" });
+    await expect(summary.getByRole("heading", { name: "Snapshot out of date" })).toBeVisible();
+    const topology = summary.getByRole("figure", { name: "Governed MCP request path" });
+    await expect(topology.locator("figcaption")).toContainText("Policy gate unknown · Gateway unknown · 0 registered routes");
+    await expect(topology.locator(".topology-target")).toHaveCount(0);
+    await expect(topology.locator(".topology-mobile-targets").locator("span")).toHaveCount(0);
   });
 
   test("catalog, operations and onboarding remain workable beyond the dashboard", async ({ page }, testInfo) => {

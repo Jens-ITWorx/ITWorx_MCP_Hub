@@ -167,6 +167,10 @@ test("the dashboard action inbox starts with four signals and expands the rest o
 
   await page.goto("/");
   const inbox = page.getByRole("region", { name: "6 actionable signals" });
+  const overview = page.getByRole("region", { name: "Operational overview" });
+  await expect(overview.getByRole("heading", { name: "6 signals need review" })).toBeVisible();
+  await overview.getByRole("link", { name: "Review action inbox" }).press("Enter");
+  await expect(inbox.getByRole("heading")).toBeFocused();
   await expect(inbox.locator(".exception-item")).toHaveCount(4);
   await expect(inbox.getByRole("link", { name: /Inbox fixture 1/ })).toBeVisible();
   await expect(inbox.getByRole("link", { name: /Inbox fixture 4/ })).toBeVisible();

@@ -222,7 +222,7 @@ def test_appops_proxy_forwards_only_bounded_transport_headers() -> None:
     "endpoint",
     [
         "http://127.0.0.1:1216",
-        "http://198.18.10.150:1216",
+        "http://198.19.0.10:1216",
         "https://appops.example.com",
     ],
 )

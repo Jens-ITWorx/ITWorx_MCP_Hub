@@ -47,39 +47,23 @@ import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 
-from packages.hub_runtime import read_secret_file  # noqa: E402
-from services.control_api.auth.config import OIDCSettings  # noqa: E402
-from services.control_api.auth.fake_provider import FakeOIDCProvider  # noqa: E402
-from services.control_api.auth.models import ManagementRole  # noqa: E402
-from services.control_api.catalog import CatalogLoader  # noqa: E402
-from services.control_api.contextforge import ContextForgeClient  # noqa: E402
-from services.control_api.contextforge.fake import FakeContextForge  # noqa: E402
-from services.control_api.contextforge.models import ContextForgeSettings  # noqa: E402
-from services.control_api.persistence import (  # noqa: E402
-    Base,
-    create_engine_from_url,
-    session_factory,
-)
-from services.runtime import control_api as control_runtime  # noqa: E402
-from services.runtime import web as web_runtime  # noqa: E402
-from services.runtime.common import connector_context  # noqa: E402
-from services.runtime.control_api import build_app as build_control_app  # noqa: E402
-from services.runtime.state_sync import reconcile_runtime_state  # noqa: E402
 from tests.e2e.tls import generate_local_tls_material  # noqa: E402
 
 STATE_DIR = ROOT / ".wp230e2e"
 CATALOG_ROOT = ROOT / "catalog"
 
-ROLE_GROUPS: dict[ManagementRole, str] = {
-    ManagementRole.VIEWER: "hub-viewer",
-    ManagementRole.AUDITOR: "hub-auditor",
-    ManagementRole.OPERATOR: "hub-operator",
-    ManagementRole.ADMIN: "hub-admin",
+ROLE_GROUPS = {
+    "viewer": "hub-viewer",
+    "auditor": "hub-auditor",
+    "operator": "hub-operator",
+    "admin": "hub-admin",
 }
 
 
 def enrollment_connector_fixture(signing_key: bytes) -> httpx.MockTransport:
     """Fake only the AppOps dependency; exercise the real management invocation path."""
+
+    from services.runtime.common import connector_context
 
     def respond(request: httpx.Request) -> httpx.Response:
         context = connector_context(dict(request.headers), {"server-ops"}, signing_key=signing_key)
@@ -158,10 +142,12 @@ def _origin(port: int) -> str:
 
 
 def run_oidc(port: int) -> None:
+    from services.control_api.auth.fake_provider import FakeOIDCProvider
+
     tls = generate_local_tls_material(STATE_DIR / "tls-oidc")
     provider = FakeOIDCProvider(
         issuer=_origin(port),
-        user_groups=(ROLE_GROUPS[ManagementRole.VIEWER],),
+        user_groups=(ROLE_GROUPS["viewer"],),
         persona_groups={group: (group,) for group in ROLE_GROUPS.values()},
     )
     uvicorn.run(
@@ -175,6 +161,19 @@ def run_oidc(port: int) -> None:
 
 
 def run_control_api(port: int, oidc_port: int, web_port: int) -> None:
+    # The other three fixture servers run independently and never need the
+    # control plane's database, catalog or connector modules.
+    from packages.hub_runtime import read_secret_file
+    from services.control_api.auth.config import OIDCSettings
+    from services.control_api.auth.models import ManagementRole
+    from services.control_api.catalog import CatalogLoader
+    from services.control_api.contextforge import ContextForgeClient
+    from services.control_api.contextforge.fake import FakeContextForge
+    from services.control_api.contextforge.models import ContextForgeSettings
+    from services.control_api.persistence import Base, create_engine_from_url, session_factory
+    from services.runtime import control_api as control_runtime
+    from services.runtime.state_sync import reconcile_runtime_state
+
     os.environ["WP230E2E_CONTEXTFORGE_TOKEN"] = "fake-token"  # noqa: S105
     os.environ.setdefault("MCP_CLIENT_BINDINGS_JSON", "[]")
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -226,9 +225,9 @@ def run_control_api(port: int, oidc_port: int, web_port: int) -> None:
         redirect_uri=f"{_origin(web_port)}/auth/callback",
         secure_cookie=True,
         same_site="lax",
-        role_group_map={group: role for role, group in ROLE_GROUPS.items()},
+        role_group_map={group: ManagementRole(role) for role, group in ROLE_GROUPS.items()},
     )
-    app = build_control_app(
+    app = control_runtime.build_app(
         oidc=oidc,
         provider_transport=provider_transport,
         contextforge_settings=contextforge_settings,
@@ -274,6 +273,8 @@ def run_worker(port: int) -> None:
 
 
 def run_web(port: int, control_port: int, worker_port: int, dist_root: Path) -> None:
+    from services.runtime import web as web_runtime
+
     if not (dist_root / "index.html").is_file():
         raise SystemExit(
             f"{dist_root} has no built frontend; "

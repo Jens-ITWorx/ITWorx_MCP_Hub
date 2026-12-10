@@ -18,6 +18,8 @@
       "js-yaml@4": "4.3.2",
       "brace-expansion@1": "1.1.21",
       "brace-expansion@2": "2.1.7",
+      "cross-spawn@7": "7.1.0",
+      "source-map-js@1": "1.2.2",
       "vite@7>esbuild": "0.28.1"
     }
   }

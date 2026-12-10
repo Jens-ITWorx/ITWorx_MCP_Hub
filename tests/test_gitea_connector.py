@@ -2835,7 +2835,9 @@ class GiteaConnectorTests(unittest.TestCase):
                 for tool in connector_instance.tools() + connector_instance.write_tools()
             }
             payload = json.loads(
-                (ROOT / "evals/gitea-repository-engineer.json").read_text(encoding="utf-8")
+                (ROOT / "tests/fixtures/gitea-repository-engineer-eval.json").read_text(
+                    encoding="utf-8"
+                )
             )
             self.assertGreaterEqual(len(payload["cases"]), 8)
             for case in payload["cases"]:

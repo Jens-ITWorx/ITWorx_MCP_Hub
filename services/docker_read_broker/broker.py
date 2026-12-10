@@ -12,6 +12,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
+from threading import Lock
 from typing import Any, Protocol, cast
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -188,8 +189,9 @@ class FakeDockerBackend:
 class DockerEngineBackend:
     """Structured, allowlisted Docker Engine calls over the broker-only Unix socket."""
 
-    def __init__(self, socket_path: str = "/var/run/docker.sock") -> None:
+    def __init__(self, socket_path: str = "/var/run/docker.sock", *, timeout: float = 10.0) -> None:
         self.socket_path = socket_path
+        self.timeout = timeout
 
     def _request(self, path: str) -> bytes:
         if not path.startswith(
@@ -199,7 +201,7 @@ class DockerEngineBackend:
         request = f"GET {path} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n".encode()
         sock = socket.socket(getattr(socket, "AF_UNIX", socket.AF_INET), socket.SOCK_STREAM)
         try:
-            sock.settimeout(10)
+            sock.settimeout(self.timeout)
             sock.connect(self.socket_path)
             sock.sendall(request)
             chunks: list[bytes] = []
@@ -251,7 +253,11 @@ class DockerEngineBackend:
         if state:
             query += "&filters=" + _json_query({"status": [state]})
         value = self._get("/containers/json" + query)
-        return cast(Sequence[Mapping[str, Any]], value if isinstance(value, list) else [])
+        if not isinstance(value, list):
+            raise BrokerError(
+                "BROKER_INVALID_ENGINE_RESPONSE", "Docker inventory is not a list", 502
+            )
+        return cast(Sequence[Mapping[str, Any]], value)
 
     def inspect(self, container_id: str) -> Mapping[str, Any]:
         return cast(Mapping[str, Any], self._get(f"/containers/{container_id}/json"))
@@ -644,6 +650,189 @@ class BrokerApp:
             "driver": str(raw.get("Driver", ""))[:64],
             "scope": str(raw.get("Scope", ""))[:32],
         }
+
+
+SERVICEMAP_INVENTORY_AUDIENCE = "servicemap-inventory"
+_SERVICEMAP_LABELS = frozenset(
+    {
+        "com.docker.compose.project",
+        "com.docker.compose.service",
+        "com.docker.compose.depends_on",
+        "servicemap.application",
+        "servicemap.category",
+        "servicemap.depends_on",
+        "servicemap.enabled",
+        "servicemap.group",
+        "servicemap.ignore",
+        "servicemap.name",
+        "servicemap.port",
+        "servicemap.probe",
+        "servicemap.visible",
+    }
+)
+_SERVICEMAP_CONTAINER_LIMIT = 512
+_SERVICEMAP_RESPONSE_LIMIT = 8 * 1024 * 1024
+
+
+_RELATION_ENV = re.compile(
+    r"URL|HOST|ADDRESS|ENDPOINT|DSN|DATABASE|REDIS|POSTGRES|MYSQL|MONGO|BROKER|UPSTREAM|S3|STORAGE",
+    re.I,
+)
+_SECRET_ENV = re.compile(
+    r"PASSWORD|PASSWD|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTHORIZATION|BEARER",
+    re.I,
+)
+_INVENTORY_HOST = re.compile(r"[a-z0-9][a-z0-9_.-]{0,252}")
+
+
+def _inventory_aliases(containers: Sequence[object]) -> set[str]:
+    aliases: set[str] = set()
+    for item in containers:
+        if not isinstance(item, Mapping):
+            continue
+        names = item.get("Names")
+        labels = item.get("Labels")
+        service = (
+            labels.get("com.docker.compose.service", "") if isinstance(labels, Mapping) else ""
+        )
+        for name in (*(names if isinstance(names, list) else []), service):
+            if isinstance(name, str):
+                alias = name.lstrip("/").casefold()
+                if _INVENTORY_HOST.fullmatch(alias):
+                    aliases.add(alias)
+    return aliases
+
+
+def _inventory_environment_hosts(env: Sequence[object], aliases: set[str]) -> list[str]:
+    hosts = set()
+    for entry in env:
+        if not isinstance(entry, str):
+            continue
+        key, separator, value = entry.partition("=")
+        if not separator or not value or _SECRET_ENV.search(key) or not _RELATION_ENV.search(key):
+            continue
+        try:
+            parsed = urlparse(value if "://" in value else f"//{value}")
+            hostname = parsed.hostname
+        except ValueError:
+            continue
+        if (
+            hostname
+            and hostname in aliases
+            and hostname not in {"localhost", "127.0.0.1", "0.0.0.0"}  # noqa: S104
+        ):
+            hosts.add(hostname)
+    return sorted(hosts)
+
+
+class ServiceMapInventoryApp(BrokerApp):
+    """A dedicated ServiceMap identity with a single bounded inventory route."""
+
+    def __init__(self, backend: DockerBackend, verifier: ServiceTokenVerifier) -> None:
+        super().__init__(backend, RegistrationStore(), verifier)
+        self._inventory_lock = Lock()
+
+    def _route(
+        self, project: str, environment: str, route: str, query: Mapping[str, list[str]]
+    ) -> dict[str, Any]:
+        if (project, environment, route) != ("servicemap", "prod", "/v1/containers") or query:
+            raise BrokerError(
+                "BROKER_SCOPE_DENIED", "ServiceMap inventory scope does not allow this request", 403
+            )
+        if not self._inventory_lock.acquire(blocking=False):
+            raise BrokerError(
+                "BROKER_INVENTORY_BUSY", "ServiceMap inventory already being collected", 503
+            )
+        try:
+            deadline = time.monotonic() + 4.0
+            containers = self.backend.containers()
+            if not containers:
+                raise BrokerError(
+                    "BROKER_INVENTORY_EMPTY", "Docker returned no ServiceMap inventory", 503
+                )
+            if len(containers) > _SERVICEMAP_CONTAINER_LIMIT:
+                raise BrokerError(
+                    "BROKER_RESPONSE_TOO_LARGE",
+                    "ServiceMap inventory exceeds its container budget",
+                    502,
+                )
+            aliases = _inventory_aliases(containers)
+            identifiers: set[str] = set()
+            items = []
+            remaining_bytes = _SERVICEMAP_RESPONSE_LIMIT - len(b'{"items":[]}')
+            for container in containers:
+                if time.monotonic() >= deadline:
+                    raise BrokerError(
+                        "BROKER_INVENTORY_TIMEOUT", "ServiceMap inventory collection timed out", 503
+                    )
+                container_id = container.get("Id") if isinstance(container, Mapping) else None
+                if (
+                    not isinstance(container_id, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", container_id)
+                    or container_id in identifiers
+                ):
+                    raise BrokerError(
+                        "BROKER_INVALID_ENGINE_RESPONSE",
+                        "Docker inventory returned an invalid identity",
+                        502,
+                    )
+                identifiers.add(container_id)
+                raw = self.backend.inspect(container_id)
+                if not isinstance(raw, Mapping):
+                    raise BrokerError(
+                        "BROKER_INVALID_ENGINE_RESPONSE", "Docker inspect is not an object", 502
+                    )
+                if raw.get("Id") != container_id:
+                    raise BrokerError(
+                        "BROKER_INVENTORY_CHANGED",
+                        "Docker inventory changed during collection",
+                        503,
+                    )
+                item = normalize_container(raw, container_id)
+                config = raw.get("Config")
+                if not isinstance(config, Mapping):
+                    raise BrokerError(
+                        "BROKER_INVALID_ENGINE_RESPONSE", "Docker inspect config is invalid", 502
+                    )
+                labels = config.get("Labels")
+                labels = labels if isinstance(labels, Mapping) else {}
+                safe_labels = {
+                    key: labels[key] for key in sorted(_SERVICEMAP_LABELS & labels.keys())
+                }
+                if any(
+                    not isinstance(value, str) or len(value) > 4096
+                    for value in safe_labels.values()
+                ):
+                    raise BrokerError(
+                        "BROKER_INVALID_ENGINE_RESPONSE", "ServiceMap label is invalid", 502
+                    )
+                item["labels"] = safe_labels
+                env = config.get("Env")
+                item["environmentHosts"] = (
+                    _inventory_environment_hosts(env, aliases) if isinstance(env, list) else []
+                )
+                item["healthcheckPresent"] = bool(config.get("Healthcheck"))
+                network = raw.get("NetworkSettings")
+                ports = network.get("Ports") if isinstance(network, Mapping) else None
+                if isinstance(ports, Mapping):
+                    item["ports"].update(
+                        {key: None for key, value in ports.items() if value is None}
+                    )
+                remaining_bytes -= len(json.dumps(item, separators=(",", ":")).encode()) + 1
+                if remaining_bytes < 0:
+                    raise BrokerError(
+                        "BROKER_RESPONSE_TOO_LARGE",
+                        "ServiceMap inventory exceeds its response budget",
+                        502,
+                    )
+                items.append(item)
+            if time.monotonic() >= deadline:
+                raise BrokerError(
+                    "BROKER_INVENTORY_TIMEOUT", "ServiceMap inventory collection timed out", 503
+                )
+            return {"items": items}
+        finally:
+            self._inventory_lock.release()
 
 
 def make_handler(app: BrokerApp) -> type[BaseHTTPRequestHandler]:

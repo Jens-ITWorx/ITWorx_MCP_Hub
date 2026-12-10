@@ -15,11 +15,12 @@ def issue_broker_service_token(
     environment: str,
     *,
     ttl_seconds: int = 60,
+    audience: str = "docker-read-broker",
 ) -> str:
     """Issue a bounded Docker broker token for one validated project context."""
 
     payload = {
-        "aud": "docker-read-broker",
+        "aud": audience,
         "project": project,
         "environment": environment,
         "exp": int(time.time()) + ttl_seconds,

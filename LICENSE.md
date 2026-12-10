@@ -2,4 +2,4 @@
 
 Copyright © 2026 ITWorx / Jens.
 
-This design pack and the resulting project are private and proprietary unless the owner explicitly chooses another license. Third-party dependencies retain their own licenses and notices.
+All rights reserved. The source is published for reference. No license to use, copy, modify or distribute it is granted unless the owner explicitly chooses another license. Third-party dependencies retain their own licenses and notices.

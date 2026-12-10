@@ -1,4 +1,4 @@
-# Session store: production decision (WP-230E)
+# Session store: production decision
 
 ## Decision
 

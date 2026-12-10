@@ -49,9 +49,26 @@ test.describe("management workflows, driven end to end from the browser", () => 
   }) => {
     await page.goto("/policies");
     const simulator = page.locator(".workflow-panel", { has: page.getByRole("heading", { name: "Policy simulator" }) });
-    await simulator.getByLabel("Project").selectOption({ label: "Ludarium" });
-    await simulator.getByLabel("Environment").selectOption("prod");
-    await simulator.getByRole("combobox", { name: "Tool" }).fill("knowledge");
+    const project = simulator.getByLabel("Project");
+    const tool = simulator.getByRole("combobox", { name: "Tool" });
+    await project.selectOption("devrunbook");
+    await expect(tool).toBeEnabled();
+    let releaseTools!: () => void;
+    const pendingTools = new Promise<void>((resolve) => { releaseTools = resolve; });
+    await page.route("**/api/tools?**", async (route) => {
+      if (new URL(route.request().url()).searchParams.get("project") === "ludarium") await pendingTools;
+      await route.continue();
+    });
+    try {
+      await project.selectOption({ label: "Ludarium" });
+      await simulator.getByLabel("Environment").selectOption("prod");
+      await expect(tool).toBeDisabled();
+      await expect(simulator.getByRole("button", { name: "Explain decision" })).toBeDisabled();
+    } finally {
+      releaseTools();
+    }
+    await tool.fill("knowledge");
+    await expect(tool).toHaveValue("knowledge");
     await simulator.getByRole("option", { name: /Knowledge Document Search/ }).click();
     await page.getByRole("button", { name: "Explain decision" }).click();
 
@@ -59,6 +76,54 @@ test.describe("management workflows, driven end to end from the browser", () => 
     await expect(decisionCard).toBeVisible();
     await expect(decisionCard.getByText(/Trace [0-9a-f-]{8,}/)).toBeVisible();
     await expect(decisionCard.getByText("Matched: none")).toHaveCount(0);
+    await project.selectOption("devrunbook");
+    await expect(decisionCard).toHaveCount(0);
+  });
+
+  test("a delayed policy decision cannot overwrite a different project selection", async ({ page }) => {
+    await page.goto("/policies");
+    const simulator = page.locator(".workflow-panel", { has: page.getByRole("heading", { name: "Policy simulator" }) });
+    const project = simulator.getByLabel("Project");
+    await project.selectOption("ludarium");
+    await simulator.getByLabel("Environment").selectOption("prod");
+    await simulator.getByRole("combobox", { name: "Tool" }).fill("knowledge");
+    await simulator.getByRole("option", { name: /Knowledge Document Search/ }).click();
+
+    let releaseDecision!: () => void;
+    const decisionGate = new Promise<void>((resolve) => { releaseDecision = resolve; });
+    await page.route("**/api/policies/simulate", async (route) => {
+      await decisionGate;
+      await route.continue();
+    });
+    const request = page.waitForRequest("**/api/policies/simulate");
+    const response = page.waitForResponse("**/api/policies/simulate");
+    try {
+      await simulator.getByRole("button", { name: "Explain decision" }).click();
+      await request;
+      await project.selectOption("devrunbook");
+    } finally {
+      releaseDecision();
+    }
+    expect((await response).ok()).toBe(true);
+    await expect(simulator.getByRole("button", { name: "Explain decision" })).toBeEnabled();
+    await expect(simulator.locator(".decision-card")).toHaveCount(0);
+  });
+
+  test("the tool picker exposes its empty result list and closes it on Escape", async ({ page }) => {
+    await page.goto("/policies");
+    const simulator = page.locator(".workflow-panel", { has: page.getByRole("heading", { name: "Policy simulator" }) });
+    await simulator.getByLabel("Project").selectOption("ludarium");
+    const picker = simulator.getByRole("combobox", { name: "Tool" });
+    await picker.fill("does-not-match-any-fixture-tool");
+    const list = simulator.getByRole("listbox", { name: "Matching tools" });
+    await expect(list.getByRole("option", { name: /No tool matches/ })).toBeVisible();
+    await expect(picker).toHaveAttribute("aria-expanded", "true");
+    await expect(picker).toHaveAttribute("aria-controls", (await list.getAttribute("id"))!);
+    await picker.press("Escape");
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
+    await expect(picker).not.toHaveAttribute("aria-controls", /.+/);
+    await expect(list).toHaveCount(0);
+    await expect(picker).toBeFocused();
   });
 
   test("catalog preview surfaces a real validation result, driven by a real project selector", async ({ page }) => {

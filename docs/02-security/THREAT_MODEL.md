@@ -58,6 +58,6 @@
 - a connector returns more than the output budget.
 
 
-## WP-160 implementation notes
+## Implementation notes
 
 The Gitea and MCP dataplane URL contracts reject localhost, metadata hostnames, and private, loopback, link-local, reserved, unspecified, or multicast IP literals. Redirects remain same-origin and bounded. Repository test fixtures may contain deliberately fake secret-like values; the security scan classifies those paths as fixture placeholders and fails on non-fixture findings.

@@ -3,8 +3,10 @@
 
 Restores existing custom-format dumps into a disposable, network-none container
 started from the exact pinned image, then records restore, extension, index,
-ownership and restart facts as sanitized JSON evidence. It never attaches a
-production volume, secret or network, and always removes its container.
+ownership and PostgreSQL process restart facts as sanitized JSON evidence.
+The container stays running across the process restart so that its isolated
+tmpfs data survives. It never attaches a production volume, secret or network.
+A passing receipt requires the disposable container to be removed.
 
 The Debian (glibc) to Alpine (musl) move changes text collation. Restoring
 rebuilds every index under the candidate's collation; reusing an existing
@@ -39,6 +41,15 @@ DUMP_MOUNT = "/acceptance-dumps"
 EXPECTED_UID_GID = "999:999"
 READY_ATTEMPTS = 60
 COMMAND_TIMEOUT = 1800
+CLEANUP_TIMEOUT = 60
+OWNER_LABEL = "io.itworx.hub.postgres-restore-owner"
+# Keep PID 1 alive after pg_ctl shuts down the original postmaster. Restarting
+# the container itself would discard the tmpfs, including the restored data.
+_POSTGRES_START = """\
+/usr/local/bin/docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 &
+wait "$!"
+while :; do sleep 3600; done
+"""
 _SAFE_LINE = re.compile(r"^[A-Za-z0-9_.:,/ ()+=-]{0,200}$")
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -60,19 +71,42 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _docker(runner: Runner, *args: str, check: bool = True) -> str:
+def _docker(runner: Runner, *args: str, timeout: int = COMMAND_TIMEOUT) -> str:
     result = runner(
         ["docker", *args],
         check=False,
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
-        timeout=COMMAND_TIMEOUT,
+        timeout=timeout,
     )
-    if check and result.returncode != 0:
+    if result.returncode != 0:
         # Never echo command output: it may contain row data.
         _reject(f"docker {args[0]} failed with exit code {result.returncode}")
     return result.stdout
+
+
+def _remove_owned_container(runner: Runner, name: str, *, started: bool) -> bool:
+    # A daemon may create the container before the client reports failure.
+    # Match both this run's name and ownership label, then remove by full ID.
+    container_id = _docker(
+        runner,
+        "ps",
+        "--all",
+        "--quiet",
+        "--no-trunc",
+        "--filter",
+        f"name=^/{name}$",
+        "--filter",
+        f"label={OWNER_LABEL}={name}",
+        timeout=CLEANUP_TIMEOUT,
+    ).strip()
+    if not container_id and not started:
+        return False
+    if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+        _reject("candidate restore container identity could not be verified")
+    _docker(runner, "rm", "-f", "-v", container_id, timeout=CLEANUP_TIMEOUT)
+    return True
 
 
 def _psql(runner: Runner, container: str, database: str, sql: str) -> list[str]:
@@ -102,7 +136,17 @@ def _psql(runner: Runner, container: str, database: str, sql: str) -> list[str]:
 def _wait_ready(runner: Runner, container: str, sleep: Callable[[float], None]) -> None:
     for _ in range(READY_ATTEMPTS):
         result = runner(
-            ["docker", "exec", "-u", "postgres", container, "pg_isready", "-q"],
+            [
+                "docker",
+                "exec",
+                "-u",
+                "postgres",
+                container,
+                "pg_isready",
+                "-q",
+                "-h",
+                "127.0.0.1",
+            ],
             check=False,
             capture_output=True,
             text=True,
@@ -113,6 +157,13 @@ def _wait_ready(runner: Runner, container: str, sleep: Callable[[float], None]) 
             return
         sleep(2)
     _reject("candidate PostgreSQL did not become ready")
+
+
+def _postmaster_pid(runner: Runner, container: str) -> str:
+    pid = _docker(runner, "exec", container, "head", "-n", "1", f"{PGDATA}/postmaster.pid").strip()
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", pid) or pid == "1":
+        _reject("candidate PostgreSQL postmaster PID is invalid")
+    return pid
 
 
 def _fingerprint(runner: Runner, container: str) -> dict[str, Any]:
@@ -141,7 +192,7 @@ def _fingerprint(runner: Runner, container: str) -> dict[str, Any]:
             runner,
             container,
             database,
-            "SELECT datlocprovider || ':' || datcollate || ':' || datctype "
+            "SELECT datlocprovider::text || ':' || datcollate || ':' || datctype "
             "FROM pg_database WHERE datname = current_database()",
         )
         databases[database] = {
@@ -195,7 +246,7 @@ def run_acceptance(
         if path.suffix != ".dump" or not path.is_file() or path.is_symlink():
             _reject(f"dump for {database} must be a regular .dump file")
     started = now()
-    container = f"itworx-pg-acceptance-{secrets.token_hex(6)}"
+    container = f"itworx-pg-acceptance-{secrets.token_hex(12)}"
     evidence: dict[str, Any] = {
         "schema": SCHEMA,
         "image": image,
@@ -218,23 +269,34 @@ def run_acceptance(
             "-d",
             "--name",
             container,
+            "--label",
+            f"{OWNER_LABEL}={container}",
+            "--pull",
+            "never",
             "--network",
             "none",
             "--tmpfs",
-            "/var/lib/postgresql/data:rw,size=4g,mode=0700,uid=999,gid=999",
+            "/var/lib/postgresql/data:rw,size=4g,mode=2700,uid=999,gid=999",
             "--mount",
             f"type=bind,src={dump_dir.pop()},dst={DUMP_MOUNT},readonly",
             "-e",
             f"PGDATA={PGDATA}",
             "-e",
             "POSTGRES_HOST_AUTH_METHOD=trust",
+            "--entrypoint",
+            "/bin/sh",
             image,
+            "-ec",
+            _POSTGRES_START,
         )
         created = True
         _wait_ready(runner, container, sleep)
         evidence["serverVersion"] = _psql(runner, container, "postgres", "SHOW server_version")[0]
         owner = _docker(runner, "exec", container, "stat", "-c", "%u:%g", PGDATA).strip()
-        process = _docker(runner, "exec", container, "stat", "-c", "%u:%g", "/proc/1").strip()
+        postmaster = _postmaster_pid(runner, container)
+        process = _docker(
+            runner, "exec", container, "stat", "-c", "%u:%g", f"/proc/{postmaster}"
+        ).strip()
         evidence["ownership"] = {"dataDirectory": owner, "postmaster": process}
         if owner != EXPECTED_UID_GID or process != EXPECTED_UID_GID:
             _reject("candidate data directory or postmaster is not owned by 999:999")
@@ -272,8 +334,31 @@ def run_acceptance(
         evidence["btreeIndexesChecked"] = _index_check(runner, container)
         before = _fingerprint(runner, container)
         evidence["databases"] = before
-        _docker(runner, "restart", container)
+        _docker(
+            runner,
+            "exec",
+            "-u",
+            "postgres",
+            container,
+            "pg_ctl",
+            "-D",
+            PGDATA,
+            "-w",
+            "-m",
+            "fast",
+            "-l",
+            "/dev/null",
+            "restart",
+        )
         _wait_ready(runner, container, sleep)
+        restarted = _postmaster_pid(runner, container)
+        if restarted == postmaster:
+            _reject("candidate PostgreSQL postmaster did not restart")
+        if (
+            _docker(runner, "exec", container, "stat", "-c", "%u:%g", f"/proc/{restarted}").strip()
+            != EXPECTED_UID_GID
+        ):
+            _reject("restarted PostgreSQL postmaster is not owned by 999:999")
         after = _fingerprint(runner, container)
         evidence["restart"] = {"fingerprintUnchanged": after == before}
         if after != before:
@@ -281,10 +366,16 @@ def run_acceptance(
         evidence["status"] = "pass"
     except AcceptanceRejected as rejection:
         evidence["failure"] = str(rejection)
+    except subprocess.TimeoutExpired:
+        evidence["failure"] = "candidate restore command timed out"
     finally:
-        if created:
-            _docker(runner, "rm", "-f", "-v", container, check=False)
-        evidence["containerRemoved"] = created
+        removed = False
+        try:
+            removed = _remove_owned_container(runner, container, started=created)
+        except (AcceptanceRejected, OSError, subprocess.TimeoutExpired):
+            evidence["status"] = "fail"
+            evidence["cleanupFailure"] = "candidate restore container could not be removed"
+        evidence["containerRemoved"] = removed
         evidence["finishedAt"] = now().isoformat()
     return evidence
 

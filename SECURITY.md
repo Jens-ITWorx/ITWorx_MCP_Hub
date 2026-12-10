@@ -2,7 +2,7 @@
 
 ## Supported code
 
-Security fixes target the current `main` release line. Historical design-pack, work-packet and experiment branches are retained for traceability and are not separate supported release channels.
+Security fixes target the current `main` branch. There are no separately supported release branches.
 
 ## Reporting vulnerabilities
 

@@ -1,4 +1,4 @@
-"""Exercise the real base-version guard without a package manager or daemon."""
+"""Exercise the exact build layer without a package manager or daemon."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ GIT_SH = Path("C:/Program Files/Git/usr/bin/sh.exe")
         ("3.24.2", "yes", "stale", False),
         ("3.24.2", "yes", "missing", False),
         ("3.24.2", "yes", "query-error", False),
+        ("3.24.2", "yes", "install-error", False),
         ("3.24.2", "yes", "descriptive-output", True),
     ],
 )
@@ -40,6 +41,15 @@ def test_version_guard_checks_exact_installed_constraints_without_parsing_output
 cat() { printf '%s\n' "$TEST_RELEASE"; }
 python_fixture() { test "$TEST_PYTHON_OK" = yes; }
 apk() {
+    if test "$1" = add; then
+        test "$#" = 11 || return 90
+        test "$2 $3 $4" = "--no-cache --upgrade busybox=1.37.0-r32" || return 90
+        test "$5 $6" = "busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32" || return 90
+        test "$7 $8" = "libssl3=3.5.10-r0 libcrypto3=3.5.10-r0" || return 90
+        test "$9 ${10} ${11}" = "musl=1.2.6-r3 musl-utils=1.2.6-r3 zlib=1.4-r0" || return 90
+        test "$TEST_APK_MODE" != install-error
+        return
+    fi
     test "$1" = info && test "$2" = --exists && test "$#" = 3 || return 91
     constraint="$3"
     package="${constraint%%=*}"
@@ -47,11 +57,13 @@ apk() {
     test "$TEST_APK_MODE" != missing || return 2
     test "$TEST_APK_MODE" != query-error || return 73
     case "$package" in
-      libssl3|libcrypto3) version=3.5.9-r0 ;;
+      busybox|busybox-binsh|ssl_client) version=1.37.0-r32 ;;
+      libssl3|libcrypto3) version=3.5.10-r0 ;;
       libuuid) version=2.42.3-r1 ;;
       libncursesw) version=6.6_p20260516-r0 ;;
       sqlite-libs) version=3.53.4-r0 ;;
-      musl) version=1.2.6-r2 ;;
+      musl|musl-utils) version=1.2.6-r3 ;;
+      zlib) version=1.4-r0 ;;
       *) return 92 ;;
     esac
     if test "$TEST_APK_MODE" = stale; then version=0.0.0-r0; fi

@@ -21,7 +21,9 @@ export async function loginAs(page: Page, persona: Persona): Promise<void> {
   // (a 307), fetch it with redirects disabled, and rewrite the outgoing
   // Location header before letting the browser follow it.
   await page.route("**/auth/login", async (route) => {
-    const response = await route.fetch({ maxRedirects: 0 });
+    // Playwright retries only ECONNRESET. HTTP responses, including errors,
+    // still follow the same redirect and authentication assertions.
+    const response = await route.fetch({ maxRedirects: 0, maxRetries: 1 });
     const headers = response.headers();
     if (!headers.location) throw new Error("expected /auth/login to redirect with a Location header");
     const location = new URL(headers.location);

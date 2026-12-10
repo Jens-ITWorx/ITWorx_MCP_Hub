@@ -7,13 +7,6 @@ from services.control_api.catalog.loader import CatalogLoader
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECTS = ("ludarium", "vacatureradar", "forgeflow", "geointel", "devrunbook")
-LOCAL_ROOTS = {
-    "ludarium": Path(r"C:\Projects\Ludarium"),
-    "vacatureradar": Path(r"C:\Projects\VacatureRadar"),
-    "forgeflow": Path(r"C:\Projects\ForgeFlow"),
-    "geointel": Path(r"C:\Projects\geointel"),
-    "devrunbook": Path(r"C:\Projects\DevRunbook"),
-}
 
 
 def catalog(slug: str) -> dict:
@@ -43,24 +36,6 @@ def test_all_known_projects_have_deny_first_scoped_virtual_servers() -> None:
             "project-reader" in document["spec"]["capabilityPacks"]
             or slug == "general-infrastructure"
         )
-
-
-def test_local_sources_are_evidence_backed_and_remote_mappings_are_not_guessed() -> None:
-    inventory = json.loads(
-        (ROOT / "evidence/WP-145/ONBOARDING_INVENTORY.json").read_text(encoding="utf-8")
-    )
-    assert {item["project"] for item in inventory} == set(PROJECTS)
-    for item in inventory:
-        root = Path(item["localRoot"])
-        assert root == LOCAL_ROOTS[item["project"]]
-        assert item["gitPresent"] is True
-        assert item["sourceChecks"]["readme"] is True
-        assert item["sourceChecks"]["docs"] is True
-        assert item["knowledgeSourceMapping"] == "verified-local-filesystem"
-        assert item["repositoryMapping"] == "external-input-required"
-        assert item["giteaSmoke"] == "external-input-required"
-        assert item["unraidSmoke"] == "external-input-required"
-    assert catalog("forgeflow")["spec"]["repository"]["exposeMetadata"] == "never-public"
 
 
 def test_project_connector_visibility_is_explicitly_scoped() -> None:

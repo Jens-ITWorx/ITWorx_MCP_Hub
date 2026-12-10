@@ -30,6 +30,9 @@ services:
   postgres:
     <<: *third-party
     image: gitea.example.com/jens/itworx-mcp-hub/postgres:6867c64eab39c770d31266ffd92f225bd313ce74-controller-build-7136d67e-80e0-42fb-a7d4-17214cec2186@sha256:d83c999b18a6ee328969b1c76aecea724dbfbde1718ecce6d5f1b8dd1d527fc2
+    # The entrypoint installs secrets with -o postgres and docker-entrypoint.sh drops to postgres via gosu.
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "SETGID", "SETUID"]
     entrypoint: ["sh", "/opt/itworx/postgres-entrypoint.sh"]
     command: ["postgres"]
     # 30-day peak ~650 MiB; bounded so a runaway query cannot starve the host.
@@ -57,6 +60,9 @@ services:
   redis:
     <<: *third-party
     image: redis:8.10.2-alpine3.23@sha256:16b124a2d3eacd620d917ead6fd26cbf1f1d7117fa94122398971931cfe2d403
+    # The entrypoint runs as root and only needs to read the 0400 secret owned by PUID.
+    cap_drop: ["ALL"]
+    cap_add: ["DAC_READ_SEARCH"]
     entrypoint: ["sh", "/opt/itworx/redis-entrypoint.sh"]
     mem_limit: 2g
     environment:
@@ -79,6 +85,7 @@ services:
     <<: *third-party
     image: ghcr.io/ibm/mcp-context-forge:v1.0.6@sha256:049b8e61fa1187f72773d94bcf91fc63338f4fea7808949a8a5daacbc89ef92e
     user: "${PUID:-1000}:${PGID:-1000}"
+    cap_drop: ["ALL"]
     entrypoint: ["sh", "/opt/itworx/contextforge-entrypoint.sh"]
     environment:
       HOST: 0.0.0.0
@@ -406,7 +413,7 @@ services:
     build: {context: ../.., dockerfile: infrastructure/images/python-service/Dockerfile, args: {SERVICE_NAME: connector-appops}}
     image: local/itworx-mcp-hub-connector-appops:dev
     environment:
-      APPOPS_ENDPOINT: "${APPOPS_ENDPOINT:-http://198.18.10.150:1216}"
+      APPOPS_ENDPOINT: "${APPOPS_ENDPOINT:-}"
       APPOPS_PROJECTS: "${APPOPS_PROJECTS:-server-ops}"
       APPOPS_SERVICE_TOKEN_FILE: /run/secrets/appops_hub_service_token
       CONNECTOR_IDENTITY_KEY_FILE: /run/secrets/connector_identity_signing_key

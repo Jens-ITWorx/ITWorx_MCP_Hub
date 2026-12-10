@@ -26,6 +26,14 @@ The overview shows the request path from a client through the policy gate and ga
 
 These screenshots show the v1.0.0 interface from revision `094837bc`, running in an isolated browser test with a test identity provider, a disposable local database and simulated connector responses. Statuses and counts describe the fixture. The [mobile overview](apps/web/docs/demo/mobile.webp) uses the same workspace at 390 pixels wide.
 
+To reproduce the captures, build the web application and run the visual checks with capture enabled. The harness starts its own loopback services.
+
+```bash
+pnpm --filter @itworx-mcp-hub/web build
+cd apps/web
+SOL_VISUAL_REVIEW=1 pnpm exec playwright test visual-quality.spec.ts
+```
+
 ## What it provides
 
 - A management UI for projects, readiness, policies, connector health and audit history.
@@ -50,15 +58,45 @@ flowchart LR
 
 `apps/web` contains the React management UI; `services` contains runtime services; `connectors` supplies integrations; `packages` holds shared policy/contracts. Compose definitions, image build contexts and database migrations live in `infrastructure`.
 
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `apps/web` | React and TypeScript management UI |
+| `services` | Control API, worker, dataplane router, Docker read broker and shared runtime |
+| `connectors` | Knowledge, Gitea, Unraid, MobilityOps and ROMbuilder connectors |
+| `packages` | Shared contracts, policy engine, connector kit and runtime helpers |
+| `contracts` | JSON Schemas for projects, connectors, tools and policies |
+| `catalog` | Declarative projects, policies, capability packs and tool manifests |
+| `infrastructure` | Compose stack, image build contexts, database migrations and secret layout |
+| `plugins` | Client plugin with skills for the Gitea and ProjectBrain tools |
+| `scripts` | Verification, release, backup and operator tooling |
+| `tests` | Python unit, contract, migration and end-to-end tests |
+| `docs` | Security and MCP documentation |
+
+## Getting started
+
+Development uses Python 3.13 with [uv](https://docs.astral.sh/uv/), Node.js 24 and pnpm 10.33.
+
+```bash
+uv sync --locked
+pnpm install --frozen-lockfile
+python scripts/verify.py
+```
+
+`scripts/verify.py` is the single quality gate. It validates the catalog, schemas and source manifest, then runs formatting, linting, type checks, import-boundary checks, the Python test suite and the frontend typecheck, lint, tests and build. Browser and integration tests that need external services are skipped unless those services are configured.
+
+After a change to tracked files, refresh the source manifest with `python scripts/create_manifest.py` and commit it with the change.
+
 ## Deployment
 
-Container deployment requires Docker with Compose, configured images and external services. Source development/build tooling uses Python 3.13, Node.js 24 and pnpm 10.33. The production stack is intentionally configuration-driven and has no universal one-command public demo.
+Container deployment requires Docker with Compose, your own images and external services. The stack is configuration-driven; there is no one-command public demo.
 
 1. Copy `infrastructure/compose/.env.example` to an untracked `.env` in that directory.
-2. Replace every `REPLACE_*` input: dedicated host paths, bind addresses, OIDC issuer/client settings, project/resource bindings and immutable owned image references.
-3. Build the owned images from the supplied contexts and use immutable image digests. Provision the named secret files outside Git according to [Secret storage](infrastructure/secrets/README.md).
-4. Review [Compose requirements](infrastructure/compose/COMPOSE_REQUIREMENTS.md), configure TLS routing and run migrations before starting the full stack.
-5. Validate authentication, connector reachability and denied operations before onboarding clients.
+2. Replace every `REPLACE_*` value: host paths, bind addresses, OIDC issuer and client settings, project and resource bindings and immutable image references.
+3. Build the images from the supplied contexts and pin them by digest. Create the secret files outside Git as described in [Secret storage](infrastructure/secrets/README.md).
+4. Review the [Compose requirements](infrastructure/compose/COMPOSE_REQUIREMENTS.md), configure TLS routing and run the database migrations before starting the stack.
+5. Check authentication, connector reachability and denied operations before onboarding clients.
 
 ```bash
 cd infrastructure/compose
@@ -67,30 +105,28 @@ docker compose --env-file .env config --quiet
 docker compose --env-file .env up -d
 ```
 
-The public snapshot omits the owner's catalog project, workspace and resource bindings. Create your own scoped bindings before catalog reconciliation; no production project access is preconfigured.
-
-External OIDC, registries and connector services are operator-supplied dependencies. Do not substitute real production credentials into examples. Optional connectors can remain unconfigured. The development override is an engineering environment, not an internet-ready deployment.
-
-## Client onboarding and security
-
-See [Client onboarding](docs/04-mcp/CLIENT_ONBOARDING.md) and [Security invariants](docs/02-security/SECURITY_INVARIANTS.md). A visible tool is not authorization to use it: project, environment, resource identity and caller privileges are checked independently. Report issues privately according to [SECURITY.md](SECURITY.md).
+The catalog in this repository describes the maintainer's own projects. Replace those project, workspace and resource bindings with your own before catalog reconciliation. OIDC, registries and connector targets are operator-supplied; optional connectors can stay unconfigured. The development override in `docker-compose.dev.yml` is an engineering environment, not an internet-ready deployment.
 
 ## Onboard one client before expanding access
 
 1. Register one project, environment and client identity with explicit resource bindings.
-2. Configure only the connector required for that use case and inspect its readiness.
+2. Configure only the connector that use case needs and check its readiness.
 3. Discover the client's permitted tools and invoke one bounded read operation.
-4. Check the corresponding policy decision and audit attribution.
-5. Confirm that an out-of-scope request is denied before granting additional capabilities.
+4. Check the matching policy decision and audit entry.
+5. Confirm that an out-of-scope request is denied before granting more.
 
-Tool discovery, connector reachability and authorization are separate checks. An empty tool list can reflect missing bindings or denied scope; it is not a reason to grant global access. Preserve database state, external secret files and the deployment configuration together for recovery.
+Tool discovery, connector reachability and authorization are separate checks. An empty tool list can mean missing bindings or a denied scope; it is not a reason to grant global access. Back up the database, the external secret files and the deployment configuration together.
 
-## Development
+See [Client onboarding](docs/04-mcp/CLIENT_ONBOARDING.md) and the [Security invariants](docs/02-security/SECURITY_INVARIANTS.md). A visible tool is not permission to use it: project, environment, resource identity and caller privileges are checked independently.
 
-Python dependencies are locked by `uv.lock`; Node workspaces are locked by `pnpm-lock.yaml`. Tests cover authorization, contracts and runtime behavior. Canonical `python scripts/verify.py` additionally checks private design/evidence metadata; that complete archival gate belongs to the private repository. For public source development, install locked dependencies and run the relevant unit/integration tests and `apps/web` build. Integration/browser tests require their documented external services.
+## Documentation
 
-## Public source and license
+The [MCP documentation](docs/04-mcp/) covers client onboarding, tool contracts and protocol behaviour; the [security documentation](docs/02-security/) covers the threat model, invariants and secret handling.
 
-`ITWorx_MCP_Hub-Public` is automatically exported from canonical private `main`. It contains reviewed source, tests and reusable deployment definitions, with example domains and paths substituted for operational topology. Private Git history, live inventories, evidence, internal Actions and production-specific delivery overrides are excluded.
+## Security
 
-The project remains proprietary under [LICENSE.md](LICENSE.md). Public visibility grants no additional reuse rights; third-party dependencies retain their licenses.
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+See [LICENSE.md](LICENSE.md). Third-party dependencies keep their own licenses.

@@ -1,21 +1,20 @@
-# Bootstrap and state scripts
+# Scripts
 
-All scripts in this directory use only the Python standard library so they work before the project toolchain is installed.
+Repository tooling. The verification and manifest scripts use only the Python standard library, so they run before the project toolchain is installed.
+
+## Verification and source manifest
 
 ```bash
-python scripts/validate_pack.py
-python scripts/next_packet.py
-python scripts/render_luna_context.py
-python scripts/update_state.py WP-000 in_progress
-python scripts/create_manifest.py
-python scripts/promotion_preflight.py --env-file <operator-owned-production.env> --phase predeploy --verify-registry
+python scripts/verify.py           # the single quality gate
+python scripts/validate_pack.py --require-manifest
+python scripts/create_manifest.py  # refresh PACK_MANIFEST.json after changing tracked files
+python scripts/security_scan.py --output <path>
+python scripts/compose_release_check.py --compose infrastructure/compose/docker-compose.yml
 ```
 
-`validate_pack.py` checks packet dependencies/references, catalog identities and cross-references, contract JSON syntax, forbidden generic tool patterns, obvious secrets, and an optional checksum manifest.
+`validate_pack.py` checks catalog identities and cross-references, contract JSON syntax, forbidden generic tool patterns, obvious secrets and the checksum manifest. `PACK_MANIFEST.json` records the size and SHA-256 of every tracked file as `git archive` produces it, so a Windows and a Linux checkout of the same commit validate identically.
 
-`render_luna_context.py` intentionally fails rather than silently truncating authoritative files. Narrow a packet's `read` list if a future context bundle becomes too large.
-
-`update_state.py` enforces ordinary packet transitions and synchronizes a small machine-state section in `CURRENT_STATE.md`. Significant implementation detail still belongs in the packet evidence and human-readable state sections.
+## Production preflight and deployment
 
 `promotion_preflight.py` is a read-only, fail-closed production gate. It checks
 operator-supplied paths, secret-file mode/ownership, immutable Compose image
@@ -23,8 +22,11 @@ references, Docker networks, DNS expectations, and TCP reachability without
 printing secret values. It must be run with an external production env file;
 the repository `.env.example` is intentionally not sufficient.
 
-`tower_deploy.py` deploys Hub services straight to Tower over SSH (plan, build,
-Trivy scan, backup, rollout with automatic rollback). See
+`tower_deploy.py` deploys Hub services straight to the Unraid host over SSH (set `TOWER_HOST` first) (plan, build,
+Trivy scan, backup, rollout with automatic rollback). It refuses to deploy
+`connector-gitea` with an empty merge-policy list while the live one has rows,
+and `refresh-merge-policies --yes` recomputes that list from the AppOps
+controller. See
 `docs/09-release/TOWER_DIRECT_DEPLOY.md`.
 
 `verify_demo_token_runtime.py` is a second, live-Docker read-only gate for the

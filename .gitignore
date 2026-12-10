@@ -8,7 +8,6 @@ secrets/*
 *.key
 *.p12
 *.pfx
-.claude/settings.local.json
 
 # Python
 __pycache__/
@@ -27,8 +26,16 @@ coverage/
 playwright-report/
 test-results/
 
-# local agent tooling output
+# local AI-agent instructions, state and tooling output (never committed)
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.claude/
+.codex/
 .codex-remote-attachments/
+.cursor/
+.luna/
+.superpowers/
 .playwright-mcp/
 
 # IDE / OS
@@ -43,12 +50,8 @@ backups/
 logs/
 .tmp/
 
-# WP-230D local E2E harness runtime state (throwaway TLS material + SQLite db)
+# local E2E harness runtime state (throwaway TLS material + SQLite db)
 .wp230e2e/
-.luna/context.md
-
-# subagent-driven-development scratch workspace (ledgers, briefs, reports)
-.superpowers/
 
 # evidence is committed except large raw files
 evidence/**/*.log.gz

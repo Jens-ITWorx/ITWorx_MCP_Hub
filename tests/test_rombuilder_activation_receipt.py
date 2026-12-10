@@ -94,8 +94,8 @@ def canonical(value: Any) -> bytes:
     ).encode()
 
 
-def signed(value: dict[str, Any], signer: Ed25519PrivateKey = KEY) -> bytes:
-    signature = base64.urlsafe_b64encode(signer.sign(canonical(value))).decode().rstrip("=")
+def signed(value: dict[str, Any], key: Ed25519PrivateKey = KEY) -> bytes:
+    signature = base64.urlsafe_b64encode(key.sign(canonical(value))).decode().rstrip("=")
     return canonical({"payload": value, "signature": signature})
 
 

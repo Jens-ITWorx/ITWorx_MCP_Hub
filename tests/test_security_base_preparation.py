@@ -15,6 +15,9 @@ from scripts import build_mcp_hub_release_images as producer
 from scripts import prepare_release_security_bases as preparation
 
 ROOT = Path(__file__).resolve().parents[1]
+# Each fixture starts a new Git Bash process on Windows. The assertions cover
+# the shell result and filesystem changes, independent of process startup time.
+SHELL_FIXTURE_TIMEOUT_SECONDS = 90 if sys.platform == "win32" else 10
 
 
 def test_go_toolchain_asset_matches_recorded_official_archive() -> None:
@@ -142,7 +145,7 @@ chown() {
         env=environment,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=SHELL_FIXTURE_TIMEOUT_SECONDS,
     )
     assert (result.returncode == 0) is (condition == "valid")
     assert result.stdout == ""
@@ -200,7 +203,10 @@ def test_actual_recipe_and_runtime_shell_quote_semantics(
             "apk() { case \"$*\" in 'info --exists brotli-libs=1.2.1-r0'|"
             "'info --exists libcurl=8.23.0-r0'|'info --exists zlib=1.4-r0'|"
             "'info --exists musl-utils=1.2.6-r3'|'info --exists krb5-libs=1.22.3-r0'|"
-            "'info --exists libxslt=1.1.43-r4') ;; *) return 90;; esac; }; "
+            "'info --exists libxslt=1.1.43-r4'|'info --exists busybox=1.37.0-r32'|"
+            "'info --exists busybox-binsh=1.37.0-r32'|'info --exists ssl_client=1.37.0-r32'|"
+            "'info --exists libcrypto3=3.5.10-r0'|'info --exists libssl3=3.5.10-r0'|"
+            "'info --exists libxml2=2.13.9-r5') ;; *) return 90;; esac; }; "
         )
     else:
         service = "ingestion-clamd" if kind == "alpine-version" else "postgres"
@@ -231,7 +237,7 @@ def test_actual_recipe_and_runtime_shell_quote_semantics(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=SHELL_FIXTURE_TIMEOUT_SECONDS,
     )
     assert (result.returncode == 0) is not literal_escaped_quotes
     assert result.stdout == ""

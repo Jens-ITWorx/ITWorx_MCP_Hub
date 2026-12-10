@@ -20,22 +20,12 @@ from scripts.packlib import (  # noqa: E402
     ROOT,
     PackError,
     load_json,
-    load_plan,
-    load_state,
-    packet_map,
 )
 
 REQUIRED_FILES = [
-    "README_NL.md",
-    "START_HERE.md",
-    "AGENTS.md",
-    "PROJECT_CONTRACT.md",
-    "CURRENT_STATE.md",
-    "BUILD_STATE.json",
-    "VERSION_BASELINE.yaml",
-    "ACCEPTANCE_MATRIX.md",
-    "prompts/AUTONOMOUS_BUILD_LUNA.md",
-    "implementation/WORK_PLAN.json",
+    "README.md",
+    "LICENSE.md",
+    "SECURITY.md",
     "docs/02-security/SECURITY_INVARIANTS.md",
     "contracts/schemas/project.schema.json",
     "contracts/schemas/connector-manifest.schema.json",
@@ -224,99 +214,6 @@ def validate_required_files(errors: list[str]) -> None:
     for item in REQUIRED_FILES:
         if not (ROOT / item).is_file():
             add_error(errors, f"missing required file: {item}")
-
-
-def validate_plan_and_state(
-    errors: list[str], warnings: list[str]
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    try:
-        plan = load_plan()
-        state = load_state()
-        packets = packet_map(plan)
-    except PackError as exc:
-        add_error(errors, str(exc))
-        return {}, {}
-
-    state_packets = state.get("packets", {})
-    if set(state_packets) != set(packets):
-        add_error(
-            errors,
-            "packet ids differ between WORK_PLAN and BUILD_STATE; "
-            f"plan-only={sorted(set(packets) - set(state_packets))}, "
-            f"state-only={sorted(set(state_packets) - set(packets))}",
-        )
-
-    allowed_statuses = {"pending", "in_progress", "completed", "blocked", "failed"}
-    invalid_status = {
-        pid: status for pid, status in state_packets.items() if status not in allowed_statuses
-    }
-    if invalid_status:
-        add_error(errors, f"invalid packet statuses: {invalid_status}")
-
-    in_progress = [pid for pid, status in state_packets.items() if status == "in_progress"]
-    if len(in_progress) > 1:
-        add_error(errors, f"at most one packet may be in progress: {in_progress}")
-
-    graph: dict[str, list[str]] = {}
-    for packet_id, packet in packets.items():
-        deps = packet.get("deps", [])
-        if not isinstance(deps, list) or not all(isinstance(dep, str) for dep in deps):
-            add_error(errors, f"{packet_id} deps must be a string array")
-            deps = []
-        graph[packet_id] = deps
-        for dep in deps:
-            if dep not in packets:
-                add_error(errors, f"{packet_id} references unknown dependency {dep}")
-            if dep == packet_id:
-                add_error(errors, f"{packet_id} depends on itself")
-
-        packet_file = ROOT / "implementation" / "work-packets" / f"{packet_id}.md"
-        if not packet_file.is_file():
-            add_error(
-                errors,
-                f"missing packet document: {packet_file.relative_to(ROOT)}",
-            )
-        else:
-            first_line = packet_file.read_text(encoding="utf-8").splitlines()[0:1]
-            if not first_line or packet_id not in first_line[0]:
-                add_error(
-                    errors,
-                    "packet document does not identify "
-                    f"{packet_id}: {packet_file.relative_to(ROOT)}",
-                )
-
-        for ref in packet.get("read", []):
-            if not isinstance(ref, str):
-                add_error(errors, f"{packet_id} read entry is not a string: {ref!r}")
-                continue
-            if not (ROOT / ref).is_file():
-                add_error(errors, f"{packet_id} read reference does not exist: {ref}")
-
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def visit(node: str, chain: list[str]) -> None:
-        if node in visited:
-            return
-        if node in visiting:
-            add_error(
-                errors,
-                f"work-packet dependency cycle: {' -> '.join(chain + [node])}",
-            )
-            return
-        visiting.add(node)
-        for dep in graph.get(node, []):
-            if dep in graph:
-                visit(dep, chain + [node])
-        visiting.remove(node)
-        visited.add(node)
-
-    for node in graph:
-        visit(node, [])
-
-    if plan.get("default_model") != "gpt-5.6-luna":
-        warnings.append("WORK_PLAN default_model is not gpt-5.6-luna")
-    return plan, state
 
 
 def read_catalog_documents(
@@ -845,7 +742,9 @@ def validate_manifest_against_directory(directory: Path, manifest_root: Path = R
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate the ITWorx MCP Hub design/build pack.")
+    parser = argparse.ArgumentParser(
+        description="Validate the ITWorx MCP Hub repository catalog, schemas and manifest."
+    )
     parser.add_argument("--json", action="store_true", help="emit machine-readable output")
     parser.add_argument(
         "--require-manifest",
@@ -878,7 +777,6 @@ def main() -> int:
     errors: list[str] = []
     warnings: list[str] = []
     validate_required_files(errors)
-    plan, _state = validate_plan_and_state(errors, warnings)
     catalog_counts = validate_catalog(errors, warnings)
     schema_count, example_count = validate_schemas_and_examples(errors)
     validate_catalog_json_schemas(errors, warnings)
@@ -892,7 +790,6 @@ def main() -> int:
         "ok": not errors,
         "errors": errors,
         "warnings": warnings,
-        "packetCount": len(plan.get("packets", [])) if isinstance(plan, dict) else 0,
         "catalogCounts": catalog_counts,
         "schemaCount": schema_count,
         "exampleCount": example_count,
@@ -901,11 +798,8 @@ def main() -> int:
         print(json.dumps(summary, indent=2))
     else:
         status = "PASS" if not errors else "FAIL"
-        print(f"ITWorx MCP Hub design-pack validation: {status}")
-        print(
-            f"packets={summary['packetCount']} schemas={schema_count} "
-            f"examples={example_count} catalog={catalog_counts}"
-        )
+        print(f"ITWorx MCP Hub repository validation: {status}")
+        print(f"schemas={schema_count} examples={example_count} catalog={catalog_counts}")
         for warning in warnings:
             print(f"WARNING: {warning}")
         for error in errors:

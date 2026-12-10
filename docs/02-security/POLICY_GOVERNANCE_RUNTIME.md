@@ -1,6 +1,6 @@
 # Policy governance runtime
 
-WP-110 provides one deterministic evaluator for management simulation, the dataplane router, and first-party connector invocation adapters. Rules are parsed into typed selectors and evaluated in this order:
+The policy runtime provides one deterministic evaluator for management simulation, the dataplane router, and first-party connector invocation adapters. Rules are parsed into typed selectors and evaluated in this order:
 
 1. missing binding is denied;
 2. terminal global denials are evaluated before any allow;

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import json
-from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -320,14 +319,11 @@ def test_protected_source_cannot_reintroduce_ci_through_other_tools(operation):
         instance.client.close()
 
 
-_INVALID_CONFIG_CANARY = f"config-test-{uuid4()}"
-
-
 @pytest.mark.parametrize(
     "raw",
     [
-        json.dumps({"token": _INVALID_CONFIG_CANARY}),
-        json.dumps([{"owner": _INVALID_CONFIG_CANARY}]),
+        '{"token":"fixture-never-leak-123456789"}',
+        '[{"owner":"fixture-never-leak-123456789"}]',
         '[{"owner":"acme","owner":"other"}]',
         "[NaN]",
         "[]" + " " * 65536,
@@ -339,7 +335,7 @@ def test_managed_configuration_errors_do_not_echo_input(raw):
         parse_merge_policies(raw)
     assert str(captured.value) == "GITEA_MERGE_VALIDATION_POLICIES_JSON is invalid"
     assert captured.value.__suppress_context__ is True
-    assert _INVALID_CONFIG_CANARY not in str(captured.value)
+    assert "fixture-never-leak" not in str(captured.value)
 
 
 def test_managed_configuration_is_optional_and_identity_bound():

@@ -1544,7 +1544,7 @@ class ROMbuilderConnectorTests(unittest.TestCase):
                 token_reference=TEST_TOKEN_REFERENCE,
             )
         settings = ROMbuilderSettings(
-            base_url="http://198.18.10.150:1217",
+            base_url="http://198.19.0.10:1217",
             token_reference=TEST_TOKEN_REFERENCE,
             allow_insecure_http=True,
         )

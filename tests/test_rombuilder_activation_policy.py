@@ -14,7 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "catalog"
 # Hang guard only: a cold interpreter import of state_sync takes ~12 s on
 # Windows hosts with on-access scanning, so 15 s flaked under full-suite load.
-IMPORT_PROBE_TIMEOUT_SECONDS = 60
+# The test asserts the import result. The deadline bounds process startup and
+# dependency imports, which can run slower on a Windows qualification host.
+IMPORT_PROBE_TIMEOUT_SECONDS = 180 if sys.platform == "win32" else 60
 
 
 def _slugs(documents: tuple[dict, ...]) -> set[str]:
@@ -199,9 +201,13 @@ def test_real_optional_compose_requires_admitted_inputs_and_has_no_core_services
     docker = shutil.which("docker")
     if docker is None:
         pytest.skip("Docker Compose CLI is unavailable; static isolation checks still run")
+    empty_env = tmp_path / "compose.env"
+    empty_env.touch()
     command = [
         docker,
         "compose",
+        "--env-file",
+        str(empty_env),
         "-f",
         str(ROOT / "infrastructure/compose/docker-compose.rombuilder.prod.yml"),
         "config",
@@ -218,8 +224,12 @@ def test_real_optional_compose_requires_admitted_inputs_and_has_no_core_services
         "MCP_CLIENT_BINDINGS_JSON",
     ):
         environment.pop(key, None)
-    denied = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)  # noqa: S603 - fixed read-only Compose render
+    denied = subprocess.run(  # noqa: S603 - fixed read-only Compose render
+        command, env=environment, capture_output=True, text=True, timeout=120
+    )
     assert denied.returncode != 0
+    assert "required variable" in denied.stderr
+    assert "ROMBUILDER_" in denied.stderr or "MCP_CLIENT_BINDINGS_JSON" in denied.stderr
     environment.update(
         ROMBUILDER_CONNECTOR_IMAGE="gitea.example.com/jens/itworx-mcp-hub/connector-rombuilder@sha256:"
         + "a" * 64,
@@ -229,7 +239,9 @@ def test_real_optional_compose_requires_admitted_inputs_and_has_no_core_services
         ROMBUILDER_ACTIVATION_SECRETS_DIR=str(tmp_path),
         MCP_CLIENT_BINDINGS_JSON="[]",
     )
-    rendered = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)  # noqa: S603 - fixed read-only Compose render
+    rendered = subprocess.run(  # noqa: S603 - fixed read-only Compose render
+        command, env=environment, capture_output=True, text=True, timeout=120
+    )
     assert rendered.returncode == 0
     model = json.loads(rendered.stdout)
     assert model["name"] == "itworx-rombuilder-mcp"

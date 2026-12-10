@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-# The immutable official Python/Alpine base already contains these scanned
-# versions. Assert them without pulling floating packages or mixing releases.
+# Keep the official Python/Alpine base and install only the exact Alpine 3.24
+# fixes for the affected BusyBox, OpenSSL, musl and zlib packages.
 # Keep the complete APK database: scanners must see the actual installed code.
 test "$(cat /etc/alpine-release)" = '3.24.2'
 /usr/local/bin/python -c 'import sys; assert sys.version_info[:3] == (3, 13, 16)'
@@ -16,10 +16,19 @@ assert_package_version() {
   fi
 }
 
-assert_package_version "libssl3" "3.5.9-r0"
-assert_package_version "libcrypto3" "3.5.9-r0"
+apk add --no-cache --upgrade \
+  'busybox=1.37.0-r32' 'busybox-binsh=1.37.0-r32' 'ssl_client=1.37.0-r32' \
+  'libssl3=3.5.10-r0' 'libcrypto3=3.5.10-r0' \
+  'musl=1.2.6-r3' 'musl-utils=1.2.6-r3' 'zlib=1.4-r0'
+assert_package_version "busybox" "1.37.0-r32"
+assert_package_version "busybox-binsh" "1.37.0-r32"
+assert_package_version "ssl_client" "1.37.0-r32"
+assert_package_version "libssl3" "3.5.10-r0"
+assert_package_version "libcrypto3" "3.5.10-r0"
 assert_package_version "libuuid" "2.42.3-r1"
 assert_package_version "libncursesw" "6.6_p20260516-r0"
 assert_package_version "sqlite-libs" "3.53.4-r0"
-assert_package_version "musl" "1.2.6-r2"
+assert_package_version "musl" "1.2.6-r3"
+assert_package_version "musl-utils" "1.2.6-r3"
+assert_package_version "zlib" "1.4-r0"
 
