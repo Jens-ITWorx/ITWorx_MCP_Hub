@@ -12,7 +12,8 @@ from services.control_api.persistence.models import Base
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # The default would silence every logger that already exists in this process.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 database_url = os.environ.get("HUB_DATABASE_URL") or os.environ.get("DATABASE_URL")
 if database_url:

@@ -8,7 +8,7 @@ Disable and revoke are separate audited actions. Both deny new requests immediat
 
 ## Generated profiles
 
-- Native MCP 2026 uses Streamable HTTP and protocol revision `2026-07-28`.
+- Native MCP 2026 clients use Streamable HTTP; until the gateway supports `2026-07-28` they negotiate `2025-11-25`.
 - Compatibility clients use the same scoped endpoint with revision `2025-11-25`.
 - The Codex stdio profile reads an Authentik app password from a user-only file, obtains a short-lived M2M token and refreshes it before expiry. Static bearer-token environment variables remain supported for compatibility.
 - Inspector uses an explicit LAN/internal endpoint and is enabled only through the Compose `inspector` profile.

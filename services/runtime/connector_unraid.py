@@ -18,7 +18,12 @@ from .common import (
     read_regular_json,
     request_headers,
 )
-from .mcp_server import add_operational_routes, add_workflow_prompts, run_mcp
+from .mcp_server import (
+    ResilientMCPServer,
+    add_operational_routes,
+    add_workflow_prompts,
+    run_mcp,
+)
 
 
 def build_connector() -> tuple[UnraidConnector, set[str]]:
@@ -54,7 +59,7 @@ def build_connector() -> tuple[UnraidConnector, set[str]]:
 def build_server() -> MCPServer[Any]:
     connector, projects = build_connector()
     signing_key = load_connector_identity_key()
-    server: MCPServer[Any] = MCPServer(
+    server = ResilientMCPServer(
         "itworx-unraid",
         title="ITWorx Unraid read-only connector",
         version="1.0.0",
@@ -129,6 +134,7 @@ def build_server() -> MCPServer[Any]:
             current(context), page=PageRequest(limit=limit, cursor=cursor)
         )
 
+    server.use_catalog_contracts("unraid")
     return server
 
 

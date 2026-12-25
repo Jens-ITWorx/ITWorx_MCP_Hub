@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
 from pathlib import Path
 from threading import BoundedSemaphore
 
@@ -20,6 +19,7 @@ from .broker import (
     RegistrationStore,
     ServiceMapInventoryApp,
     ServiceTokenVerifier,
+    find_container_id,
     make_handler,
 )
 
@@ -40,32 +40,12 @@ def _read_secret() -> str:
         raise SystemExit("required broker secret validation failed") from None
 
 
-def _labels(container: Mapping[str, object]) -> Mapping[str, object]:
-    labels = container.get("Labels")
-    if isinstance(labels, Mapping):
-        return {str(key): value for key, value in labels.items()}
-    config = container.get("Config")
-    nested = config.get("Labels") if isinstance(config, Mapping) else None
-    if isinstance(nested, Mapping):
-        return {str(key): value for key, value in nested.items()}
-    return {}
-
-
-def _resolve_container_id(backend: DockerBackend, compose_project: str, service: str) -> str:
-    matches = []
-    for container in backend.containers():
-        labels = _labels(container)
-        if (
-            labels.get("com.docker.compose.project") == compose_project
-            and labels.get("com.docker.compose.service") == service
-        ):
-            matches.append(str(container.get("Id", "")))
-    if len(matches) != 1 or not matches[0]:
-        raise ValueError("registration target must resolve to exactly one container")
-    return matches[0]
-
-
 def _load_registrations(backend: DockerBackend) -> RegistrationStore:
+    """Read the registrations; a target that is absent for now does not stop the broker.
+
+    An invalid file, a duplicate registration or two containers behind one target
+    still do.
+    """
     path = Path(os.getenv("BROKER_REGISTRATIONS_FILE", "/etc/itworx/registered-targets.json"))
     if not path.is_file():
         return RegistrationStore(())
@@ -74,21 +54,24 @@ def _load_registrations(backend: DockerBackend) -> RegistrationStore:
         if document.get("defaultDecision") != "deny":
             raise ValueError("broker registration default must deny")
         registrations = []
-        for item in document.get("containers", []):
+        targets = document.get("containers", [])
+        containers = backend.containers() if targets else []
+        for item in targets:
             match = item["match"]
             compose_project = str(match["composeProject"])
             service = str(match["service"])
-            registrations.append(
-                Registration(
-                    project=str(item["project"]),
-                    environment=str(item["environment"]),
-                    registered_id=str(item["registeredId"]),
-                    container_id=_resolve_container_id(backend, compose_project, service),
-                    compose_project=compose_project,
-                    service=service,
-                    allowed_reads=frozenset(str(value) for value in item.get("allowedReads", [])),
-                )
+            registration = Registration(
+                project=str(item["project"]),
+                environment=str(item["environment"]),
+                registered_id=str(item["registeredId"]),
+                container_id=find_container_id(containers, compose_project, service),
+                compose_project=compose_project,
+                service=service,
+                allowed_reads=frozenset(str(value) for value in item.get("allowedReads", [])),
             )
+            if registration.container_id is None:
+                print(f"registered container {registration.registered_id} is absent", flush=True)
+            registrations.append(registration)
         return RegistrationStore(registrations)
     except (BrokerError, json.JSONDecodeError, KeyError, OSError, TypeError, ValueError):
         raise SystemExit("broker registration validation failed") from None
@@ -130,7 +113,7 @@ if __name__ == "__main__":
     mode = os.getenv("BROKER_MODE", "registered")
     if mode == "servicemap-inventory":
         application: BrokerApp = ServiceMapInventoryApp(
-            DockerEngineBackend(timeout=1.0),
+            DockerEngineBackend(timeout=5.0),
             ServiceTokenVerifier(_read_secret(), audience=SERVICEMAP_INVENTORY_AUDIENCE),
         )
     elif mode == "registered":

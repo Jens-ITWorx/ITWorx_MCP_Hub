@@ -1,0 +1,9 @@
+services:
+  connector-ingestion:
+    environment:
+      INGESTION_SCAN_TIMEOUT_SECONDS: "60"
+  ingestion-clamd:
+    image: "itworx-mcp-hub/clamav-demand:${HUB_CLAMAV_REVISION:?Set the verified release SHA}"
+    pull_policy: never
+    user: "100:101"
+    cap_add: !reset []

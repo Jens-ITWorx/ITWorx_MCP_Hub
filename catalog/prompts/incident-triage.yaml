@@ -33,10 +33,7 @@
       "project:{project}:read"
     ],
     "allowedToolPatterns": [
-      "project.status.*",
-      "deployment.*",
       "unraid.container.*",
-      "observability.*",
       "knowledge.*"
     ],
     "messages": [

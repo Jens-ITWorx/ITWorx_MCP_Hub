@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 from services.control_api.persistence import create_engine_from_url, session_factory
 from services.control_api.persistence.models import (
     AuditEventRow,
+    ClientRow,
     EnvironmentRow,
     ProjectRow,
     WorkspaceRow,
@@ -64,12 +66,12 @@ def test_resource_search_matches_tool_canonical_name(
     role_sessions: dict[ManagementRole, RoleSession],
 ) -> None:
     response = role_sessions[ManagementRole.VIEWER].get(
-        "/api/tools", params={"q": "deployment.project.status"}
+        "/api/tools", params={"q": "unraid.container.inspect"}
     )
 
     assert response.status_code == 200
     body = response.json()
-    assert [row["canonicalName"] for row in body["rows"]] == ["deployment.project.status"]
+    assert [row["canonicalName"] for row in body["rows"]] == ["unraid.container.inspect"]
 
 
 def test_project_scoped_tool_search_uses_bindings_and_capability_packs(
@@ -86,7 +88,7 @@ def test_project_scoped_tool_search_uses_bindings_and_capability_packs(
     ludarium_rows = ludarium_body["rows"]
     assert ludarium_body["page"]["total"] == len(ludarium_rows)
     ludarium_names = {row["canonicalName"] for row in ludarium_rows}
-    assert "deployment.project.status" in ludarium_names
+    assert "unraid.container.inspect" in ludarium_names
     assert "gitea.branch.delete" not in ludarium_names
     assert all(row["project"] == "ludarium" for row in ludarium_rows)
     assert all(row["environment"] == "prod" for row in ludarium_rows)
@@ -96,7 +98,7 @@ def test_project_scoped_tool_search_uses_bindings_and_capability_packs(
         params={
             "project": "mobilityops",
             "environment": "prod",
-            "q": "deployment.project.status",
+            "q": "unraid.container.inspect",
         },
     )
     assert unbound_connector.status_code == 200
@@ -107,7 +109,7 @@ def test_project_scoped_tool_search_uses_bindings_and_capability_packs(
         params={
             "project": "forgeflow",
             "environment": "dev",
-            "q": "deployment.project.status",
+            "q": "unraid.container.inspect",
         },
     )
     assert environment_without_server.status_code == 200
@@ -157,6 +159,56 @@ def test_audit_search_matches_trace_id_without_exposing_search_to_viewers(
 
     denied = role_sessions[ManagementRole.VIEWER].get("/api/audit", params={"q": trace_id})
     assert denied.status_code == 403
+
+
+def test_audit_search_filters_before_the_cap_and_treats_wildcards_literally(
+    role_sessions: dict[ManagementRole, RoleSession], db_path: Path
+) -> None:
+    auditor = role_sessions[ManagementRole.AUDITOR]
+    engine = create_engine_from_url(f"sqlite:///{db_path}")
+    sessions = session_factory(engine)
+    prefix = f"history-{uuid4()}"
+    first_id = uuid4()
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    with sessions() as session, session.begin():
+        project = session.query(ProjectRow).filter_by(slug="ludarium").one()
+        client = ClientRow(
+            id=uuid4(),
+            workspace_id=project.workspace_id,
+            issuer="https://issuer.example",
+            subject=f"internal-{prefix}",
+            record_metadata={"name": f"display-{prefix}", "note": f"excluded-{prefix}"},
+        )
+        session.add(client)
+        session.flush()
+        for index in range(1001):
+            session.add(
+                AuditEventRow(
+                    id=first_id if not index else uuid4(),
+                    occurred_at=start + timedelta(seconds=index),
+                    workspace_id=project.workspace_id,
+                    project_id=project.id,
+                    client_id=client.id if not index else None,
+                    event_type="audit.search",
+                    trace_id=f"{prefix}-%_" if not index else f"{prefix}-new-{index}",
+                    outcome="success",
+                )
+            )
+    engine.dispose()
+    for term in (f"{prefix}-%_", str(first_id), f"display-{prefix}"):
+        result = auditor.get("/api/audit", params={"q": term.upper(), "project": "ludarium"}).json()
+        assert [item["id"] for item in result["rows"]] == [str(first_id)]
+        assert "capped" not in result["page"]
+    for term in (f"internal-{prefix}", f"excluded-{prefix}"):
+        assert auditor.get("/api/audit", params={"q": term}).json()["rows"] == []
+
+    exactly = auditor.get("/api/audit", params={"q": f"{prefix}-new-"}).json()
+    assert exactly["page"]["total"] == 1000
+    assert "capped" not in exactly["page"]
+    capped = auditor.get("/api/audit", params={"q": prefix, "limit": 1}).json()
+    assert capped["page"]["total"] == 1000
+    assert capped["page"]["capped"] is True
+    assert capped["rows"][0]["traceId"] == f"{prefix}-new-1000"
 
 
 def test_servers_list_virtual_server_identities_and_apply_project_environment_scope(

@@ -8,7 +8,7 @@
     "exposedNames": ["search", "itworx-gitea-search"],
     "version": "1.6.0",
     "connectorType": "gitea",
-    "description": "Search a bounded set of registered private Gitea repositories and return immutable citable documents through the standard Company Knowledge search contract.",
+    "description": "Search every registered private Gitea repository within a time budget and return immutable citable documents through the standard Company Knowledge search contract. The coverage object names the repositories that were not searched.",
     "riskClass": "R1",
     "readOnly": true,
     "idempotent": true,
@@ -35,9 +35,33 @@
             },
             "required": ["id", "title", "url"]
           }
+        },
+        "coverage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repositories": {"type": "integer", "minimum": 0},
+            "searched": {"type": "integer", "minimum": 0},
+            "complete": {"type": "boolean"},
+            "notSearched": {
+              "type": "array",
+              "maxItems": 50,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "repositoryRef": {"type": "string", "maxLength": 128},
+                  "reason": {"type": "string", "maxLength": 100}
+                },
+                "required": ["repositoryRef", "reason"]
+              }
+            },
+            "filesRead": {"type": "integer", "minimum": 0}
+          },
+          "required": ["repositories", "searched", "complete", "notSearched", "filesRead"]
         }
       },
-      "required": ["results"]
+      "required": ["results", "coverage"]
     },
     "limits": {"timeoutMs": 120000, "maxOutputBytes": 262144, "maxItems": 20},
     "redactionProfile": "documents",

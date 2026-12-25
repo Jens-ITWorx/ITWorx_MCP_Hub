@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+import os
 from typing import Any
 
 from fastapi import APIRouter, Request, Response, status
@@ -53,6 +55,23 @@ def build_router(proxy: DataplaneProxy) -> APIRouter:
         response = await proxy.handle(upstream_request, project_slug, environment)
         _strip_response_transport_state(response)
         return response
+
+    @router.get("/metrics", response_model=None)
+    async def metrics(request: Request) -> Response:
+        # Off unless an operator sets HUB_METRICS_TOKEN; a public caller never
+        # learns whether the endpoint exists.
+        token = os.environ.get("HUB_METRICS_TOKEN", "")
+        supplied = request.headers.get("authorization", "")
+        if (
+            not token
+            or proxy.telemetry is None
+            or not hmac.compare_digest(supplied.encode(), f"Bearer {token}".encode())
+        ):
+            return Response(status_code=status.HTTP_404_NOT_FOUND)
+        return Response(
+            proxy.telemetry.metrics.render_prometheus(),
+            media_type="text/plain; version=0.0.4",
+        )
 
     @router.get("/healthz")
     @router.get("/health")

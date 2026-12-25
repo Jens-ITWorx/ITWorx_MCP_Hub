@@ -16,7 +16,6 @@
       "project:{project}:read"
     ],
     "toolAllowPatterns": [
-      "project.status.get",
       "mobilityops.*"
     ],
     "toolDenyPatterns": [

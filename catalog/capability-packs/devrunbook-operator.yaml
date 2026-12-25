@@ -1,0 +1,29 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "CapabilityPack",
+  "metadata": {
+    "name": "DevRunbook Operator",
+    "slug": "devrunbook-operator"
+  },
+  "spec": {
+    "description": "Get DevRunbook guidance for a task (prompt, playbooks, standards and project facts), look up playbooks and project profiles, compose prompts, and record guidance feedback and standards. DevRunbook starts and tracks no work. No deletion or administration.",
+    "allowedRiskClasses": [
+      "R1",
+      "R2"
+    ],
+    "scopeTemplates": [
+      "project:{project}:read",
+      "project:{project}:write"
+    ],
+    "toolAllowPatterns": [
+      "devrunbook.*"
+    ],
+    "toolDenyPatterns": [
+      "devrunbook.*.delete",
+      "devrunbook.*.admin"
+    ],
+    "environmentConstraints": {
+      "productionWrites": true
+    }
+  }
+}

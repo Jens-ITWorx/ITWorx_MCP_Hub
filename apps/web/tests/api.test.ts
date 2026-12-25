@@ -130,6 +130,24 @@ describe("management API safety contracts", () => {
     expect(errorDetail({ detail: "x".repeat(400) })?.length).toBe(300);
     expect(errorDetail("plain")).toBeUndefined();
   });
+  it("asks for a new login when an action finds the session gone", async () => {
+    const listener = vi.fn();
+    const unsubscribe = onUnauthorized(listener);
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ authenticated: true, csrf_token: "csrf-old" }) })
+      .mockResolvedValueOnce({ ok: false, status: 401 }));
+    const client = createApiClient();
+    await client.session();
+    await expect(client.runOperationsCheck()).rejects.toMatchObject({ status: 401, message: "Your management session has expired." });
+    expect(listener).toHaveBeenCalledTimes(1);
+    // Without a CSRF token there is no session to act in; that is not a missing permission.
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ authenticated: false }) }));
+    await client.session();
+    await expect(client.runOperationsCheck()).rejects.toMatchObject({ status: 401 });
+    await expect(logoutSession()).rejects.toMatchObject({ status: 401 });
+    expect(listener).toHaveBeenCalledTimes(3);
+    unsubscribe();
+  });
   it("notifies registered listeners on any 401 so the shell can show the expired state", async () => {
     const listener = vi.fn();
     const unsubscribe = onUnauthorized(listener);

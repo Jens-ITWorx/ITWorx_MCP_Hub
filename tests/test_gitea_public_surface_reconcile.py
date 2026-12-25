@@ -140,7 +140,6 @@ def test_reconciles_complete_live_surface_and_keeps_pr_recovery_available() -> N
     assert client.refresh_count == 0
     live_names = {client.id_to_name[item] for item in client.live_ids}
     assert REQUIRED_RECOVERY_TOOL in live_names
-    assert "project.status.get" not in live_names
 
 
 def test_published_custom_name_wins_over_import_time_original_name() -> None:

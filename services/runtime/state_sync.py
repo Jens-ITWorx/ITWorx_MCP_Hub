@@ -3,6 +3,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any, Literal
@@ -28,6 +29,7 @@ from services.control_api.contextforge.models import (
 from services.control_api.persistence.models import (
     ClientBindingRow,
     ClientRow,
+    ConnectorRow,
     EnvironmentRow,
     ProjectRow,
     VirtualServerRow,
@@ -46,6 +48,12 @@ except ModuleNotFoundError:
     # Compose bind-mounts this file from the checkout, so after a component-only
     # promotion it can run inside an older image that predates workflow_prompts.
     from .mcp_server import WORKFLOW_PROMPTS
+
+_LOGGER = logging.getLogger(__name__)
+
+# Projects an add-on loads next to the catalog (Hermes: /etc/itworx/hermes-addon). Their
+# absence from the catalog says nothing, so reconciliation leaves their servers alone.
+ADDON_PROJECT_SLUGS = frozenset({"hermes"})
 
 PASSTHROUGH_HEADERS = (
     "x-itworx-project",
@@ -112,8 +120,7 @@ BASE_CONNECTOR_GATEWAYS = (
     ("itworx-projectbrain", "http://connector-projectbrain:8080/mcp"),
     ("itworx-appops", "http://connector-appops:8080/mcp"),
     ("itworx-stitch", "http://connector-stitch:8080/mcp"),
-    ("itworx-opencode", "http://openchamber-mcp:8080/mcp"),
-    ("itworx-opencode-readonly", "http://openchamber-mcp-readonly:8080/mcp"),
+    ("itworx-devrunbook", "http://connector-devrunbook:8080/mcp"),
 )
 ROMBUILDER_GATEWAY = ("itworx-rombuilder", "http://connector-rombuilder:8080/mcp")
 
@@ -170,6 +177,7 @@ def _project_documents(
     runtime_mode: str = APP_ENV,
     verified_activation: VerifiedActivation | None = None,
     include_inactive_rombuilder: bool = False,
+    validated_projects: tuple[dict[str, Any], ...] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     if verified_activation is not None:
         if not _activation_is_currently_active(verified_activation):
@@ -181,8 +189,11 @@ def _project_documents(
             runtime_mode=runtime_mode,
         )
     documents: list[dict[str, Any]] = []
-    for path in sorted((catalog_root / "projects").glob("*.yaml")):
-        value = load_document(path)
+    if validated_projects is None:
+        validated_projects = tuple(
+            load_document(path) for path in sorted((catalog_root / "projects").glob("*.yaml"))
+        )
+    for value in validated_projects:
         if not isinstance(value, dict):
             raise ValueError("project catalog document is invalid")
         slug = value.get("metadata", {}).get("slug")
@@ -209,41 +220,9 @@ def _inventory(client: ContextForgeClient, method: str) -> tuple[Any, ...] | Non
     return result if isinstance(result, tuple) else None
 
 
-_TOOL_SPECS: tuple[Path, bytes, tuple[Any, ...]] | None = None
-
-
-def _tool_specs(catalog_root: Path) -> tuple[Any, ...]:
-    """Return every tool manifest's ``spec``, reparsed only when a manifest changes.
-
-    Reconciliation reads the same manifests three times every cycle. The result is
-    keyed on the exact bytes of every file, so an edited, added or removed manifest
-    is picked up on the next call. Callers must treat the specs as read-only.
-    """
-
-    global _TOOL_SPECS
-    paths = sorted((catalog_root / "tools").glob("*.yaml"))
-    digest = hashlib.sha256()
-    for path in paths:
-        content = path.read_bytes()
-        digest.update(path.name.encode("utf-8"))
-        digest.update(len(content).to_bytes(8, "big"))
-        digest.update(content)
-    fingerprint = digest.digest()
-    cached = _TOOL_SPECS
-    if cached is not None and cached[0] == catalog_root and cached[1] == fingerprint:
-        return cached[2]
-    specs: list[Any] = []
-    for path in paths:
-        value = load_document(path)
-        specs.append(value.get("spec", {}) if isinstance(value, dict) else {})
-    result = tuple(specs)
-    _TOOL_SPECS = (catalog_root, fingerprint, result)
-    return result
-
-
-def _expected_tools_by_gateway(catalog_root: Path) -> dict[str, set[str]]:
+def _expected_tools_by_gateway(specs: tuple[Any, ...]) -> dict[str, set[str]]:
     expected: dict[str, set[str]] = {}
-    for spec in _tool_specs(catalog_root):
+    for spec in specs:
         connector_type = spec.get("connectorType")
         canonical_name = spec.get("canonicalName")
         connector_tool_name = spec.get("connectorToolName", canonical_name)
@@ -254,7 +233,7 @@ def _expected_tools_by_gateway(catalog_root: Path) -> dict[str, set[str]]:
     return expected
 
 
-def _catalog_revisions_by_gateway(catalog_root: Path) -> dict[str, str]:
+def _catalog_revisions_by_gateway(specs: tuple[Any, ...]) -> dict[str, str]:
     """Return stable connector-scoped revisions for cached gateway metadata.
 
     ContextForge caches the complete MCP tool descriptor, not just tool names.
@@ -264,7 +243,7 @@ def _catalog_revisions_by_gateway(catalog_root: Path) -> dict[str, str]:
     """
 
     specifications: dict[str, list[dict[str, Any]]] = {}
-    for spec in _tool_specs(catalog_root):
+    for spec in specs:
         connector_type = spec.get("connectorType")
         if isinstance(connector_type, str) and isinstance(spec, dict):
             specifications.setdefault(f"itworx-{connector_type}", []).append(spec)
@@ -277,10 +256,10 @@ def _catalog_revisions_by_gateway(catalog_root: Path) -> dict[str, str]:
 
 
 def _expected_required_arguments_by_gateway(
-    catalog_root: Path,
+    specs: tuple[Any, ...],
 ) -> dict[str, dict[str, frozenset[str]]]:
     expected: dict[str, dict[str, frozenset[str]]] = {}
-    for spec in _tool_specs(catalog_root):
+    for spec in specs:
         connector_type = spec.get("connectorType")
         canonical_name = spec.get("connectorToolName", spec.get("canonicalName"))
         input_schema = spec.get("inputSchema")
@@ -346,41 +325,50 @@ def _required_arguments_drifted(
     return False
 
 
+def _matching_ids(
+    items: list[GatewayTool] | list[GatewayPrompt], patterns: list[str]
+) -> tuple[str, ...]:
+    """Preserve fnmatchcase semantics and registry order, including duplicate names."""
+    literal = {p for p in patterns if not any(c in p for c in "*?[")}
+    wild = [p for p in patterns if p not in literal]
+    return tuple(
+        item.external_id
+        for item in items
+        if item.name in literal or (wild and any(fnmatch.fnmatchcase(item.name, p) for p in wild))
+    )
+
+
+def _matches(name: str, patterns: list[str]) -> bool:
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
 def _inherit_derived_profile_bindings(
     session: Session,
     *,
     workspace_id: UUID,
     servers: dict[tuple[str, str], VirtualServerRow],
+    bindings: dict[tuple[UUID, UUID, str | None], ClientBindingRow],
+    enabled_ids: set[UUID],
 ) -> None:
     """Give full-profile clients their explicitly smaller derived surfaces."""
 
-    profiles = (
-        ("gitea-all", ("gitea-analysis", "gitea-loop", "server-ops")),
-        ("openchamber-agent", ("openchamber-analysis",)),
-    )
+    profiles = (("gitea-all", ("gitea-analysis", "gitea-loop", "server-ops")),)
     for source_slug, target_slugs in profiles:
         source = servers.get((source_slug, "prod"))
         if source is None:
             continue
-        source_bindings = session.scalars(
-            select(ClientBindingRow).where(
-                ClientBindingRow.workspace_id == workspace_id,
-                ClientBindingRow.virtual_server_id == source.id,
-                ClientBindingRow.enabled.is_(True),
-            )
-        ).all()
+        source_bindings = [
+            row
+            for row in bindings.values()
+            if row.virtual_server_id == source.id and row.id in enabled_ids
+        ]
         for target_slug in target_slugs:
             target = servers.get((target_slug, "prod"))
             if target is None:
                 continue
             for source_binding in source_bindings:
-                target_binding = session.scalar(
-                    select(ClientBindingRow).where(
-                        ClientBindingRow.client_id == source_binding.client_id,
-                        ClientBindingRow.virtual_server_id == target.id,
-                        ClientBindingRow.capability_pack == source_binding.capability_pack,
-                    )
-                )
+                key = (source_binding.client_id, target.id, source_binding.capability_pack)
+                target_binding = bindings.get(key)
                 inherited_from = f"{source_slug}/prod"
                 inherited_constraints = {
                     **dict(source_binding.constraints or {}),
@@ -401,10 +389,74 @@ def _inherit_derived_profile_bindings(
                         constraints=inherited_constraints,
                     )
                     session.add(target_binding)
+                    bindings[key] = target_binding
                 elif target_binding.constraints.get("inheritedFrom") != inherited_from:
                     continue
                 target_binding.constraints = inherited_constraints
-                target_binding.enabled = True
+                enabled_ids.add(target_binding.id)
+
+
+def _register_connectors(
+    session: Session, workspace_id: UUID, refs: dict[tuple[UUID, str], str]
+) -> None:
+    """Keep one row per connector a project binds: health probes only update existing rows.
+
+    The probe owns the health columns and an operator may set `misconfigured` or `disabled`
+    there, so this decides only whether the catalog still binds the connector.
+    """
+    existing = {
+        (row.project_id, row.slug): row
+        for row in session.scalars(
+            select(ConnectorRow).where(
+                ConnectorRow.workspace_id == workspace_id,
+                ConnectorRow.environment_scope == "__project__",
+            )
+        )
+    }
+    for (project_id, ref), connector_type in refs.items():
+        row = existing.pop((project_id, ref), None)
+        if row is None:
+            row = ConnectorRow(
+                id=deterministic_id("connector", f"{project_id}/{ref}"),
+                workspace_id=workspace_id,
+                project_id=project_id,
+                slug=ref,
+            )
+            session.add(row)
+        row.type = connector_type
+        row.enabled = True
+    for row in existing.values():
+        if row.id == deterministic_id("connector", f"{row.project_id}/{row.slug}"):
+            row.enabled = False
+
+
+def _withdraw_undefined_servers(
+    session: Session, workspace_id: UUID, defined_ids: set[UUID]
+) -> set[UUID]:
+    """Stop serving what the catalog no longer defines; return the withdrawn servers.
+
+    The rows stay, so a project that returns to the catalog gets its server back.
+    """
+    if not defined_ids:
+        # A missing or empty mount looks like this too. Nobody retires every project at once.
+        raise ValueError("catalog defines no virtual servers")
+    withdrawn: set[UUID] = set()
+    for server, project_slug in session.execute(
+        select(VirtualServerRow, ProjectRow.slug)
+        .join(ProjectRow, ProjectRow.id == VirtualServerRow.project_id)
+        .where(
+            VirtualServerRow.workspace_id == workspace_id,
+            VirtualServerRow.id.not_in(defined_ids),
+        )
+    ).tuples():
+        if project_slug in ADDON_PROJECT_SLUGS:
+            continue
+        if server.enabled:
+            _LOGGER.warning("virtual server left the catalog, withdrawn: %s", server.slug)
+        server.enabled = False
+        server.health_state = "disabled"
+        withdrawn.add(server.id)
+    return withdrawn
 
 
 def sync_runtime_state(
@@ -413,19 +465,38 @@ def sync_runtime_state(
     issuer: str,
     *,
     rombuilder_activation: VerifiedActivation | None = None,
+    tool_specs_out: list[Any] | None = None,
 ) -> UUID:
     report = CatalogLoader(catalog_root).load()
     if not report.valid or report.desired_hash is None:
         raise ValueError("catalog validation failed")
     seed = seed_database(session)
     servers: dict[tuple[str, str], VirtualServerRow] = {}
+    defined_ids: set[UUID] = set()
     rombuilder_enabled = (
         ROMBUILDER_CONNECTOR_ENABLED
         if APP_ENV == "development"
         else _activation_is_currently_active(rombuilder_activation)
     )
+    connector_types: dict[str, str] = {}
+    connector_refs: dict[tuple[UUID, str], str] = {}
+    # Use the same snapshot as desired_hash. Preserve the direct projects/*.yaml selection.
+    projects: list[dict[str, Any]] = []
+    for doc in sorted(report.documents, key=lambda item: item.source.file):
+        directory, _, name = doc.source.file.partition("/")
+        if "/" in name or not name.endswith(".yaml"):
+            continue
+        if directory == "projects":
+            projects.append(doc.payload)
+        elif directory == "tools" and tool_specs_out is not None:
+            tool_specs_out.append(doc.payload.get("spec", {}))
+        elif directory == "connectors":
+            connector_types[str(doc.payload.get("metadata", {}).get("slug", ""))] = str(
+                doc.payload.get("spec", {}).get("connectorType", "")
+            )
     for document in _project_documents(
         catalog_root,
+        validated_projects=tuple(projects),
         rombuilder_enabled=rombuilder_enabled,
         verified_activation=(rombuilder_activation if APP_ENV != "development" else None),
         # Persist disabled identity for pending-only onboarding, never public routing.
@@ -449,6 +520,10 @@ def sync_runtime_state(
         project.description = str(spec.get("description", ""))[:1000] or None
         project.status = "active"
         session.flush()
+        for connector in spec.get("connectorBindings", []):
+            ref = str(connector.get("ref", ""))
+            if connector_types.get(ref):
+                connector_refs[(project_id, ref)] = connector_types[ref]
         environment_specs = spec.get("environments", {})
         for environment, environment_spec in environment_specs.items():
             if inactive_rombuilder and environment != "prod":
@@ -485,11 +560,15 @@ def sync_runtime_state(
                     desired_hash=report.desired_hash,
                 )
                 session.add(server)
+            defined_ids.add(server_id)
             server.enabled = not inactive_rombuilder
             server.desired_hash = report.desired_hash
             server.record_metadata = dict(definition)
             if server.enabled:
                 servers[(slug, environment)] = server
+    session.flush()
+    withdrawn_ids = _withdraw_undefined_servers(session, seed.workspace_id, defined_ids)
+    _register_connectors(session, seed.workspace_id, connector_refs)
     for project_slug, enabled in (
         ("knowledge-hub", INGESTION_CONNECTOR_ENABLED),
         ("rombuilder", rombuilder_enabled),
@@ -503,18 +582,22 @@ def sync_runtime_state(
                 optional_server.enabled = False
                 if project_slug == "rombuilder":
                     optional_server.health_state = "unavailable"
-                    session.execute(
-                        update(ClientBindingRow)
-                        .where(ClientBindingRow.virtual_server_id == optional_server.id)
-                        .values(enabled=False)
-                    )
     session.flush()
 
-    session.execute(
-        update(ClientBindingRow)
+    # Lock the same workspace rows as the old disable sweep. Decide the final
+    # state inside this transaction to avoid rewriting unchanged grants.
+    bindings: dict[tuple[UUID, UUID, str | None], ClientBindingRow] = {}
+    for row_binding in session.scalars(
+        select(ClientBindingRow)
         .where(ClientBindingRow.workspace_id == seed.workspace_id)
-        .values(enabled=False)
-    )
+        .order_by(ClientBindingRow.id)
+        .with_for_update()
+    ):
+        key = (row_binding.client_id, row_binding.virtual_server_id, row_binding.capability_pack)
+        if key in bindings:
+            raise ValueError("ambiguous workspace binding")
+        bindings[key] = row_binding
+    enabled_ids: set[UUID] = set()
     configured_ids: set[UUID] = set()
     for binding in configured_bindings():
         server = servers.get((binding.project, binding.environment))
@@ -531,7 +614,14 @@ def sync_runtime_state(
                 and not rombuilder_enabled
             ):
                 continue
-            raise ValueError("MCP client binding targets an unknown virtual server")
+            # A leftover binding grants nothing. Stopping here would freeze the whole sync
+            # and keep serving the very project that left the catalog.
+            _LOGGER.warning(
+                "client binding ignored, its virtual server is not in the catalog: %s/%s",
+                binding.project,
+                binding.environment,
+            )
+            continue
         configured_ids.add(binding.client_id)
         binding_issuer = str(binding.issuer) if binding.issuer is not None else issuer
         client = session.get(ClientRow, binding.client_id)
@@ -557,13 +647,7 @@ def sync_runtime_state(
         if client.status != "revoked":
             client.status = "active" if binding.enabled and not operator_disabled else "disabled"
         session.flush()
-        existing = session.scalar(
-            select(ClientBindingRow).where(
-                ClientBindingRow.client_id == binding.client_id,
-                ClientBindingRow.virtual_server_id == server.id,
-                ClientBindingRow.capability_pack.is_(None),
-            )
-        )
+        existing = bindings.get((binding.client_id, server.id, None))
         if existing is None:
             existing = ClientBindingRow(
                 id=deterministic_id(
@@ -576,15 +660,11 @@ def sync_runtime_state(
                 virtual_server_id=server.id,
             )
             session.add(existing)
-        existing.enabled = binding.enabled and client.status == "active"
-    # Bindings for clients outside the static catalog config (line ~137's
-    # blanket `enabled=False` sweep) are only re-enabled above for clients in
-    # `configured_ids`. Clients provisioned through a different, still
-    # deliberately-managed path (runtime onboarding, the Fleet Ops demo
-    # token) are exempt from the disable sweep below, but their bindings
-    # still need to be explicitly re-enabled here each cycle -- otherwise
-    # they'd stay wiped by that same blanket update forever, since nothing
-    # else ever flips a binding back to enabled for a non-catalog client.
+            bindings[(binding.client_id, server.id, None)] = existing
+        if binding.enabled and client.status == "active":
+            enabled_ids.add(existing.id)
+    # Provisioned clients retain their bindings unless explicitly disabled.
+    exempt_ids: set[UUID] = set()
     exempt_managed_by = {
         "runtime-onboarding",
         "authentik-machine-provisioning",
@@ -599,22 +679,21 @@ def sync_runtime_state(
         if client.id not in configured_ids and not exempt:
             client.status = "disabled"
         elif exempt and client.status == "active" and not operator_disabled:
-            for exempt_binding in session.scalars(
-                select(ClientBindingRow).where(ClientBindingRow.client_id == client.id)
-            ).all():
-                exempt_binding.enabled = True
-    if not rombuilder_enabled:
-        session.execute(
-            update(ClientBindingRow)
-            .where(ClientBindingRow.virtual_server_id == ROMBUILDER_PRODUCTION_SERVER_ID)
-            .values(enabled=False)
-        )
-    session.flush()
+            exempt_ids.add(client.id)
+    enabled_ids.update(row.id for row in bindings.values() if row.client_id in exempt_ids)
     _inherit_derived_profile_bindings(
         session,
         workspace_id=seed.workspace_id,
         servers=servers,
+        bindings=bindings,
+        enabled_ids=enabled_ids,
     )
+    for grant in bindings.values():
+        grant.enabled = (
+            grant.id in enabled_ids
+            and grant.virtual_server_id not in withdrawn_ids
+            and (rombuilder_enabled or grant.virtual_server_id != ROMBUILDER_PRODUCTION_SERVER_ID)
+        )
     session.flush()
     return seed.workspace_id
 
@@ -624,6 +703,53 @@ def reconcile_runtime_state(
 ) -> UUID:
     with reconciliation_lock(sessions):
         return _reconcile_runtime_state_unlocked(client, sessions, catalog_root, issuer)
+
+
+def _withdraw_removed_capabilities(
+    client: ContextForgeClient, sessions: Any, workspace_id: UUID, specs: tuple[Any, ...]
+) -> None:
+    """Apply removals when a cycle stops before it published every server.
+
+    Additions wait until every connector passes parity, but a tool that left the catalog
+    or an allowlist must not stay callable for as long as an unrelated connector is broken.
+    """
+    # An older image's client has no such method (see _inventory).
+    narrow = getattr(client, "narrow_virtual_servers", None)
+    if not callable(narrow):
+        return
+    allowed: dict[str, tuple[list[str], list[str]]] = {}
+    with sessions() as session:
+        for external_id, metadata in session.execute(
+            select(VirtualServerRow.gateway_external_id, VirtualServerRow.record_metadata)
+            .join(ProjectRow, ProjectRow.id == VirtualServerRow.project_id)
+            .where(
+                VirtualServerRow.workspace_id == workspace_id,
+                VirtualServerRow.enabled.is_(True),
+                VirtualServerRow.gateway_external_id.is_not(None),
+                # ROMbuilder has its own guarded publication and withdrawal.
+                VirtualServerRow.id != ROMBUILDER_PRODUCTION_SERVER_ID,
+                ProjectRow.slug.not_in(ADDON_PROJECT_SLUGS),
+            )
+        ).tuples():
+            values = metadata if isinstance(metadata, dict) else {}
+            patterns = [values.get("toolAllowPatterns", []), values.get("promptAllowPatterns", [])]
+            if any(
+                not isinstance(items, list) or not all(isinstance(item, str) for item in items)
+                for items in patterns
+            ):
+                continue  # Publication reports an invalid allowlist; do not act on it here.
+            if external_id is not None:
+                allowed[external_id] = (patterns[0], patterns[1])
+    expected = _expected_tools_by_gateway(specs)
+    changed = narrow(
+        set(allowed),
+        keep_tool=lambda server, gateway, name: (
+            name in expected.get(gateway, set()) and _matches(name, allowed[server][0])
+        ),
+        keep_prompt=lambda server, name: _matches(name, allowed[server][1]),
+    )
+    if changed:
+        _LOGGER.warning("removed capabilities withdrawn from %d virtual servers", changed)
 
 
 class _RomBuilderActivationDenied(RuntimeError):
@@ -686,6 +812,7 @@ def _reconcile_runtime_state_unlocked(
         if APP_ENV == "development"
         else production_activation is not None
     )
+    validated_specs: list[Any] = []
     with sessions() as session:
         with session.begin():
             workspace_id = sync_runtime_state(
@@ -693,6 +820,7 @@ def _reconcile_runtime_state_unlocked(
                 catalog_root,
                 issuer,
                 rombuilder_activation=production_activation,
+                tool_specs_out=validated_specs,
             )
     withdrawal_failed = False
     if production_activation_denied:
@@ -715,14 +843,20 @@ def _reconcile_runtime_state_unlocked(
     try:
         tools: list[GatewayTool] = []
         prompts: list[GatewayPrompt] = []
-        expected_tools = _expected_tools_by_gateway(catalog_root)
-        expected_required_arguments = _expected_required_arguments_by_gateway(catalog_root)
-        catalog_revisions = _catalog_revisions_by_gateway(catalog_root)
-        existing_gateways = {item.slug: item for item in client.list_gateways(limit=100)}
-        staged_gateways: list[tuple[str, GatewayHandle, bool]] = []
-        # One gateway read serves every managed connector in this cycle instead of
-        # one identical read per connector. ROMbuilder keeps its own fresh read.
+        specs = tuple(validated_specs)
+        expected_tools = _expected_tools_by_gateway(specs)
+        expected_required_arguments = _expected_required_arguments_by_gateway(specs)
+        catalog_revisions = _catalog_revisions_by_gateway(specs)
+        # Older images lack the projection helper. Keep their compatibility path.
         gateway_inventory = _inventory(client, "gateway_inventory")
+        project_page = getattr(client, "gateway_snapshots", None)
+        snapshots = (
+            project_page(gateway_inventory)
+            if gateway_inventory is not None and callable(project_page)
+            else client.list_gateways(limit=100)
+        )
+        existing_gateways = {item.slug: item for item in snapshots}
+        staged_gateways: list[tuple[str, GatewayHandle, bool]] = []
         gateway_test_supported = True
 
         # Phase 1 is deliberately mutation-light: create/reactivate the managed
@@ -783,19 +917,32 @@ def _reconcile_runtime_state_unlocked(
 
         # Phase 2 validates exact catalog/handler parity before any virtual
         # server is published healthy.  This is the runtime startup gate.
+        batch = getattr(client, "cycle_inventory", None)
+        inventory = (
+            batch(
+                {
+                    handle.external_id
+                    for name, handle, _ in staged_gateways
+                    if name != ROMBUILDER_GATEWAY[0]
+                }
+            )
+            if getattr(client, "batch_inventory_enabled", False) is True and callable(batch)
+            else {}
+        )
         for name, handle, descriptor_changed in staged_gateways:
+            snapshot = inventory.get(handle.external_id) if name != ROMBUILDER_GATEWAY[0] else None
             is_rombuilder = name == ROMBUILDER_GATEWAY[0]
             if is_rombuilder and not rombuilder_active:
                 continue
             try:
                 gateway_tools = client.ensure_canonical_tool_names(
-                    client.list_gateway_tools(handle),
+                    snapshot[0] if snapshot else client.list_gateway_tools(handle),
                     before_write=before_rombuilder_write if is_rombuilder else None,
                 )
             except _RomBuilderActivationDenied:
                 deactivate_rombuilder()
                 continue
-            gateway_prompts = client.list_gateway_prompts(handle)
+            gateway_prompts = snapshot[1] if snapshot else client.list_gateway_prompts(handle)
             profile = name.removeprefix("itworx-")
             required_tools = expected_tools.get(name, set())
             allowed_tools = required_tools
@@ -858,9 +1005,12 @@ def _reconcile_runtime_state_unlocked(
         with sessions() as session:
             with session.begin():
                 servers = session.scalars(
-                    select(VirtualServerRow).where(
+                    select(VirtualServerRow)
+                    .join(ProjectRow, ProjectRow.id == VirtualServerRow.project_id)
+                    .where(
                         VirtualServerRow.workspace_id == workspace_id,
                         VirtualServerRow.enabled.is_(True),
+                        ProjectRow.slug.not_in(ADDON_PROJECT_SLUGS),
                     )
                 ).all()
                 for server in servers:
@@ -874,11 +1024,7 @@ def _reconcile_runtime_state_unlocked(
                         isinstance(pattern, str) for pattern in patterns
                     ):
                         raise ValueError("virtual server tool allowlist is invalid")
-                    selected = tuple(
-                        tool.external_id
-                        for tool in tools
-                        if any(fnmatch.fnmatchcase(tool.name, pattern) for pattern in patterns)
-                    )
+                    selected = _matching_ids(tools, patterns)
                     if not selected:
                         raise ValueError("virtual server resolved to an empty tool allowlist")
                     prompt_patterns = metadata.get("promptAllowPatterns", [])
@@ -886,13 +1032,7 @@ def _reconcile_runtime_state_unlocked(
                         isinstance(pattern, str) for pattern in prompt_patterns
                     ):
                         raise ValueError("virtual server prompt allowlist is invalid")
-                    selected_prompts = tuple(
-                        prompt.external_id
-                        for prompt in prompts
-                        if any(
-                            fnmatch.fnmatchcase(prompt.name, pattern) for pattern in prompt_patterns
-                        )
-                    )
+                    selected_prompts = _matching_ids(prompts, prompt_patterns)
                     if prompt_patterns and not selected_prompts:
                         raise ValueError("virtual server resolved to an empty prompt allowlist")
                     desired_server = VirtualServerDesiredState(
@@ -967,5 +1107,10 @@ def _reconcile_runtime_state_unlocked(
                     )
                     .values(health_state="unavailable")
                 )
+        try:
+            _withdraw_removed_capabilities(client, sessions, workspace_id, tuple(validated_specs))
+        except Exception as exc:
+            # The original failure is what the caller must see; the next cycle retries this.
+            _LOGGER.warning("removed capabilities not withdrawn: %s", type(exc).__name__)
         raise
     return workspace_id

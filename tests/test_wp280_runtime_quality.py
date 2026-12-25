@@ -74,14 +74,14 @@ def test_base_security_layer_pins_and_verifies_staging_fixed_versions() -> None:
         encoding="utf-8"
     )
     for package, version in {
-        "busybox": "1.37.0-r32",
-        "busybox-binsh": "1.37.0-r32",
-        "ssl_client": "1.37.0-r32",
+        "busybox": "1.37.0-r35",
+        "busybox-binsh": "1.37.0-r35",
+        "ssl_client": "1.37.0-r35",
         "libssl3": "3.5.10-r0",
         "libcrypto3": "3.5.10-r0",
         "libuuid": "2.42.3-r1",
         "libncursesw": "6.6_p20260516-r0",
-        "sqlite-libs": "3.53.4-r0",
+        "sqlite-libs": "3.54.1-r1",
         "musl": "1.2.6-r3",
         "musl-utils": "1.2.6-r3",
         "zlib": "1.4-r0",

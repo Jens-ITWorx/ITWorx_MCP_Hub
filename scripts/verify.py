@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import shutil
@@ -41,6 +42,51 @@ def run(label: str, command: list[str]) -> None:
     )
     if result.returncode:
         raise SystemExit(result.returncode)
+
+
+# Records of a passed run; keep the location and format stable for readers.
+VERIFY_RECORD_DIR = "itworx-verify"
+
+
+def _git_output(root: Path, *args: str) -> str | None:
+    result = subprocess.run(  # noqa: S603 - fixed git argv
+        ["git", *args],  # noqa: S607
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def clean_tree(root: Path) -> str | None:
+    """The committed tree the gate checks, or None while the checkout has local changes."""
+    if _git_output(root, "status", "--porcelain", "--untracked-files=all") != "":
+        return None
+    return _git_output(root, "rev-parse", "HEAD^{tree}")
+
+
+def record_pass(root: Path, tree: str | None) -> Path | None:
+    """Record a pass for ``tree`` when the checkout still holds exactly that tree."""
+    if tree is None or clean_tree(root) != tree:
+        return None
+    common = _git_output(root, "rev-parse", "--git-common-dir")
+    commit = _git_output(root, "rev-parse", "HEAD")
+    if common is None or commit is None:
+        return None
+    directory = (root / common).resolve() / VERIFY_RECORD_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{tree}.json"
+    record = {
+        "tree": tree,
+        "commit": commit,
+        "result": "pass",
+        "offline": OFFLINE,
+        "python": sys.version.split()[0],
+        "verified_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+    }
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 def offline_preflight(
@@ -135,8 +181,22 @@ def main(argv: list[str] | None = None) -> int:
             for error in errors:
                 print(f"Offline preflight: {error}", file=sys.stderr)
             return 2
+    tree = clean_tree(ROOT)
     validate_metadata()
     python_quality_files = [
+        "packages/hub_policy/scope.py",
+        "services/runtime/catalog_contracts.py",
+        "services/runtime/component_health.py",
+        "tests/test_auth_provider_outage.py",
+        "tests/test_catalog_removal.py",
+        "tests/test_connector_contracts.py",
+        "tests/test_connector_output_contracts.py",
+        "tests/test_control_api_signals.py",
+        "tests/test_login_binding.py",
+        "tests/test_policy_catalog_scope.py",
+        "tests/test_service_logging.py",
+        "tests/test_unraid_output_contract.py",
+        "tests/test_web_security_headers.py",
         "services/runtime/project_reconcile.py",
         "services/runtime/reconcile_lock.py",
         "tests/test_project_reconcile.py",
@@ -154,8 +214,12 @@ def main(argv: list[str] | None = None) -> int:
         "scripts/check_boundaries.py",
         "scripts/check_build_reproducibility.py",
         "scripts/verify.py",
+        "services/docker_read_broker/broker.py",
+        "services/docker_read_broker/server.py",
+        "packages/hub_operations/backup.py",
         "scripts/create_manifest.py",
         "scripts/validate_pack.py",
+        "tests/test_manifest_not_committed.py",
         "scripts/security_scan.py",
         "scripts/generate_sbom.py",
         "scripts/generate_image_sboms.py",
@@ -170,12 +234,11 @@ def main(argv: list[str] | None = None) -> int:
         "scripts/build_mcp_hub_controller_images.py",
         "scripts/package_mcp_hub_controller_artifact.py",
         "scripts/verify_python_image_runtime.py",
-        "tests/test_mcp_hub_controller_images.py",
         "tests/test_python_image_runtime.py",
         "scripts/prepare_release_security_bases.py",
         "scripts/postgres_candidate_restore_acceptance.py",
-        "tests/test_postgres_candidate_restore_acceptance.py",
         "tests/test_verify_offline.py",
+        "tests/test_verify_record.py",
         "scripts/package_mcp_hub_release_artifact.py",
         "scripts/export_release.py",
         "scripts/render_release_record.py",
@@ -217,8 +280,6 @@ def main(argv: list[str] | None = None) -> int:
         "tests/test_compose.py",
         "tests/test_database_candidate_provenance.py",
         "tests/test_mcp_hub_ingestion_publisher.py",
-        "tests/test_mcp_hub_release_images.py",
-        "tests/test_mcp_hub_release_artifact.py",
         "tests/test_release_images_workflow.py",
         "tests/test_domain.py",
         "tests/test_migrations.py",
@@ -226,10 +287,8 @@ def main(argv: list[str] | None = None) -> int:
         "tests/test_rombuilder_activation_checkpoint_postgres.py",
         "tests/test_persistence.py",
         "tests/test_postgres_acceptance.py",
-        "tests/test_wp150_operations.py",
         "tests/test_wp160_security.py",
         "tests/test_wp220_manifest.py",
-        "tests/test_wp220_export.py",
         "tests/test_wp220_release_record.py",
         "tests/test_wp220_cve_exceptions.py",
         "tests/test_wp140_clients.py",
@@ -237,7 +296,6 @@ def main(argv: list[str] | None = None) -> int:
         "tests/test_wp230_rbac.py",
         "tests/test_wp230_policy_simulate.py",
         "tests/test_wp230_ui_completion.py",
-        "tests/test_wp230_session_store.py",
         "tests/test_wp270_functional_operations.py",
         "tests/test_backup_status_publisher.py",
         "tests/test_wp280_runtime_quality.py",
@@ -387,28 +445,45 @@ def main(argv: list[str] | None = None) -> int:
         "services/runtime/state_sync.py",
         "services/runtime/web.py",
         "services/runtime/worker.py",
+        "services/runtime/reconcile_cycle.py",
+        "services/runtime/native_cycle.py",
+        "services/runtime/native_launch.py",
+        "tests/test_reconcile_cycle.py",
+        "services/runtime/analytics_rollups.py",
+        "services/runtime/audit_purge.py",
+        "services/runtime/work_outcomes.py",
+        "services/runtime/analytics_jobs.py",
+        "services/runtime/analytics_export.py",
+        "infrastructure/database/alembic/versions/0007_work_outcomes_rollups.py",
+        "tests/test_audit_retention.py",
+        "tests/test_analytics_postgres.py",
+        "tests/test_analytics_rollups.py",
+        "tests/test_audit_purge.py",
+        "tests/test_work_outcomes.py",
+        "tests/test_analytics_jobs.py",
+        "tests/test_analytics_export.py",
     ]
-    # Release-manifest integrity is checked first, before any slower quality
-    # gate: a stale or tampered PACK_MANIFEST.json means the release-integrity
-    # invariant is already broken, and every later check downstream of it
-    # (build, scan, package) would be validating content that doesn't match
-    # what will actually ship. Fail loud and early rather than burying it
-    # after several minutes of lint/type/test output.
+    # Catalog, contracts and secret patterns first, before the slower gates.
+    # PACK_MANIFEST.json is not committed (every PR conflicted on it); release
+    # exports generate and verify their own (scripts/export_release.py).
     run(
-        "Release manifest integrity (Git-tracked content only, manifest required)",
-        [sys.executable, "scripts/validate_pack.py", "--require-manifest"],
+        "Catalog, contracts and secret patterns",
+        [sys.executable, "scripts/validate_pack.py"],
     )
     resolved_uv = uv_command()
+    skipped: list[str] = []
     if resolved_uv:
         run("Python lockfile", [resolved_uv, "lock", "--check"])
     else:
-        print("Python lockfile: DEFERRED (uv executable is not installed)")
+        skipped = ["Python lockfile", "Python format", "Python lint", "Python types"]
+        for label in skipped:
+            print(f"{label}: SKIPPED (uv executable is not installed)")
     if resolved_uv:
         run(
             "Python format",
             [resolved_uv, "run", "--locked", "ruff", "format", "--check", *python_quality_files],
         )
-        run("Python lint", [resolved_uv, "run", "--locked", "ruff", "check", *python_quality_files])
+        run("Python lint", [resolved_uv, "run", "--locked", "ruff", "check", "."])
         run(
             "Python types",
             [
@@ -417,13 +492,15 @@ def main(argv: list[str] | None = None) -> int:
                 "--locked",
                 "mypy",
                 "--explicit-package-bases",
+                "packages",
+                "connectors",
+                "services/control_api",
+                "services/dataplane_router",
+                "services/docker_read_broker",
+                "services/observability",
+                "services/runtime",
                 "scripts/audit_projectbrain_contracts.py",
                 "scripts/check_regression_coverage.py",
-                "services/runtime/platform_readiness.py",
-                "services/runtime/platform_operations.py",
-                "services/runtime/project_reconcile.py",
-                "services/runtime/reconcile_lock.py",
-                "services/runtime/release_progress.py",
                 "scripts/check_boundaries.py",
                 "scripts/controller_source_tree.py",
                 "scripts/check_build_reproducibility.py",
@@ -452,68 +529,8 @@ def main(argv: list[str] | None = None) -> int:
                 "scripts/render_release_record.py",
                 "scripts/draft_cve_exceptions.py",
                 "scripts/check_cve_exceptions.py",
-                "packages/hub_core",
-                "packages/hub_runtime/rombuilder_activation.py",
-                "packages/hub_runtime/rombuilder_activation_guard.py",
-                "packages/hub_runtime/rombuilder_managed_inputs.py",
-                "packages/hub_observability",
-                "packages/hub_operations",
-                "packages/hub_contracts",
-                "packages/connector_kit/__init__.py",
-                "packages/connector_kit/contracts.py",
-                "packages/connector_kit/gitea_resilient.py",
-                "packages/connector_kit/gitea.py",
-                "packages/connector_kit/knowledge.py",
-                "packages/connector_kit/mobilityops.py",
-                "packages/connector_kit/pagination.py",
-                "packages/connector_kit/redaction.py",
-                "packages/connector_kit/rombuilder_schemas.py",
-                "packages/connector_kit/rombuilder.py",
-                "connectors/rombuilder/__init__.py",
-                "connectors/rombuilder/server.py",
-                "connectors/knowledge",
-                "connectors/gitea",
-                "connectors/unraid",
-                "connectors/mobilityops",
-                "services/docker_read_broker",
-                "services/control_api",
                 "infrastructure/database/alembic/versions/0005_rombuilder_activation_checkpoint.py",
-                "services/observability",
-                "services/runtime/__init__.py",
-                "services/runtime/__main__.py",
-                "services/runtime/audit.py",
-                "services/runtime/client_service.py",
-                "services/runtime/common.py",
-                "services/runtime/connector_appops.py",
-                "services/runtime/connector_gitea.py",
-                "services/runtime/connector_ingestion.py",
-                "services/runtime/connector_knowledge.py",
-                "services/runtime/connector_mobilityops.py",
-                "services/runtime/connector_projectbrain.py",
-                "services/runtime/connector_rombuilder.py",
-                "services/runtime/rombuilder_activation_runtime.py",
-                "services/runtime/rombuilder_activation_admission.py",
-                "services/runtime/connector_stitch.py",
-                "services/runtime/connector_unraid.py",
-                "services/runtime/control_api.py",
-                "services/runtime/dataplane.py",
-                "services/runtime/demo_token.py",
-                "services/runtime/dispatch.py",
-                "services/runtime/gitea_operations_widget.py",
-                "services/runtime/gitea_review_widget.py",
-                "services/runtime/ingestion_auth.py",
-                "services/runtime/ingestion_files.py",
-                "services/runtime/ingestion_hub_client.py",
-                "services/runtime/ingestion_workflow.py",
-                "services/runtime/mcp_server.py",
-                "services/runtime/workflow_prompts.py",
-                "services/runtime/mcp_skills.py",
-                "services/runtime/migrate.py",
-                "services/runtime/oauth_metadata.py",
-                "services/runtime/state_sync.py",
-                "services/runtime/synthetic_monitor.py",
-                "services/runtime/web.py",
-                "services/runtime/worker.py",
+                "scripts/mcp_stdio_bridge.py",
             ],
         )
     run("Import boundaries", [sys.executable, "scripts/check_boundaries.py"])
@@ -527,7 +544,22 @@ def main(argv: list[str] | None = None) -> int:
     run("Frontend lint", ["pnpm", "--filter", "@itworx-mcp-hub/web", "lint"])
     run("Frontend unit tests", ["pnpm", "--filter", "@itworx-mcp-hub/web", "test"])
     run("Frontend build", ["pnpm", "--filter", "@itworx-mcp-hub/web", "build"])
+    if skipped:
+        print(f"Repository verification: INCOMPLETE, skipped {', '.join(skipped)}")
+        print(
+            "No verify record: a record needs a run of the whole gate; install uv and "
+            "run again to deploy."
+        )
+        return 0
     print("Repository verification: PASS")
+    recorded = record_pass(ROOT, tree)
+    if recorded is None:
+        print(
+            "No verify record: the checkout had uncommitted changes, so a release will not "
+            "accept this run; commit and run again to deploy."
+        )
+    else:
+        print(f"Verify record for tree {tree}: {recorded}")
     return 0
 
 

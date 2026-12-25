@@ -1,0 +1,62 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Devrunbook Guidance Feedback Record",
+    "slug": "devrunbook-guidance-feedback-record"
+  },
+  "spec": {
+    "canonicalName": "devrunbook.guidance.feedback.record",
+    "version": "1.0.0",
+    "connectorType": "devrunbook",
+    "description": "Optional: say whether the advice from devrunbook.guidance.get helped, with a short note on what was missing, wrong or too long. This is how DevRunbook learns which playbooks work; it changes nothing else, and nothing depends on it.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "retrievalId",
+        "helpful"
+      ],
+      "properties": {
+        "retrievalId": {
+          "description": "retrievalId from devrunbook.guidance.get",
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "helpful": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "agent": {
+          "description": "The agent that used the guidance; defaults to any",
+          "type": "string",
+          "enum": [
+            "any",
+            "codex",
+            "claude-code",
+            "hermes"
+          ]
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 65536,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

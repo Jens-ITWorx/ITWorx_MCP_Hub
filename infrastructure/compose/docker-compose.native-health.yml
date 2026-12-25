@@ -1,0 +1,64 @@
+# Optional static Linux binary. Omit this overlay to restore Python checks.
+x-probe: &probe
+  - type: bind
+    source: ${HUB_HEALTH_BINARY:?Set absolute static probe path}
+    target: /hub-health
+    read_only: true
+    bind: {create_host_path: false}
+services:
+  control-api:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  worker:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "worker"]
+  dataplane-router:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  web:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  connector-knowledge:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  connector-ingestion:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  connector-gitea:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  connector-mobilityops:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  connector-projectbrain:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  connector-stitch:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  connector-devrunbook:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  docker-read-broker:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  connector-unraid:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "service"]
+  observability-collector:
+    volumes: *probe
+    healthcheck:
+      test: ["CMD", "/hub-health", "collector"]

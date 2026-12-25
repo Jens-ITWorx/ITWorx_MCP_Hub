@@ -8,7 +8,7 @@ const phaseLabels = { pending: "Pending", running: "Running", passed: "Passed", 
 export function ReleaseProgressPanel({ snapshot, loading, error, onRefresh }: EvidencePanelProps<ReleaseProgressSnapshot>) {
   const headingId = useId();
   return <section className="panel platform-evidence-panel" aria-labelledby={headingId} aria-busy={loading}>
-    <div className="panel-heading"><div><p className="eyebrow">Release and recovery</p><h3 id={headingId}>Release progress</h3><p className="resource-description">Follow recorded checks and the revision verified in production.</p></div><button type="button" className="button button-small button-secondary" aria-disabled={loading} onClick={() => { if (!loading) onRefresh(); }}>{loading ? "Refreshing release evidence…" : "Refresh release evidence"}</button></div>
+    <div className="panel-heading"><div><h3 id={headingId}>Release progress</h3><p className="resource-description">Follow recorded checks and the revision verified in production.</p></div><button type="button" className="button button-small button-secondary" aria-disabled={loading} onClick={() => { if (!loading) onRefresh(); }}>{loading ? "Refreshing release evidence…" : "Refresh release evidence"}</button></div>
     <div className="platform-evidence-summary" role="status"><StatusPill value={releaseEvidenceStatus(snapshot, Boolean(error))} /><span>{snapshot ? "Recorded delivery evidence" : loading ? "Loading release observations…" : "Release observations are not available."}</span></div>
     {error ? <p className="notice notice-danger" role="alert">Release evidence could not be refreshed. Retained observations keep their original timestamps. Refresh to retry.</p> : null}
     {snapshot ? <>

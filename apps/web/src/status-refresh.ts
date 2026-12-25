@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { safeApiMessage } from "./api";
+import { onClockTick } from "./clock";
 
 export type RefreshStatus = "current" | "refreshing" | "stale" | "disconnected" | "paused";
 export const refreshLabel: Record<RefreshStatus, string> = { current: "Current · auto refresh", refreshing: "Refreshing…", stale: "Stale · refresh needed", disconnected: "Disconnected · retry available", paused: "Auto refresh paused" };
@@ -47,8 +48,7 @@ export function useStatusRefresh<T>(initial: T | null, read: () => Promise<T>, s
   }, [refresh]);
   useEffect(() => {
     if (!value) return;
-    const freshness = window.setInterval(() => { if (!document.hidden && staleRef.current(value)) setStatus((current) => current === "current" ? "stale" : current); }, 10_000);
-    return () => window.clearInterval(freshness);
+    return onClockTick(() => { if (!document.hidden && staleRef.current(value)) setStatus((current) => current === "current" ? "stale" : current); });
   }, [value]);
   return { value, status, error, refresh };
 }

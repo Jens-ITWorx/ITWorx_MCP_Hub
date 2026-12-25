@@ -21,18 +21,24 @@ def build_auth_router(bff: BFFService) -> APIRouter:
     router = APIRouter(prefix="/auth", tags=["auth"])
 
     @router.get("/login", include_in_schema=False)
-    def login() -> RedirectResponse:
+    def login(request: Request) -> RedirectResponse:
+        browser = bff.login_browser(request.cookies.get(bff.login_cookie_name))
         try:
-            return RedirectResponse(
-                bff.begin_login(), status_code=status.HTTP_307_TEMPORARY_REDIRECT
+            response = RedirectResponse(
+                bff.begin_login(browser=browser), status_code=status.HTTP_307_TEMPORARY_REDIRECT
             )
         except AuthError as exc:
             raise _safe_error(exc) from exc
+        response.headers["Set-Cookie"] = bff.login_cookie(browser)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @router.get("/callback", include_in_schema=False)
-    def callback(code: str, state: str) -> RedirectResponse:
+    def callback(request: Request, code: str, state: str) -> RedirectResponse:
         try:
-            session = bff.complete_login(code=code, state=state)
+            session = bff.complete_login(
+                code=code, state=state, browser=request.cookies.get(bff.login_cookie_name)
+            )
         except AuthError as exc:
             raise _safe_error(exc) from exc
         response = RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)

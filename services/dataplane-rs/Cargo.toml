@@ -1,0 +1,27 @@
+[package]
+name = "hub-plane"
+version = "0.1.0"
+edition = "2021"
+publish = false
+rust-version = "1.91"
+
+[dependencies]
+time = {version='0.3',features=['parsing']}
+base64 = "0.22"
+ring = "0.17"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "json"] }
+axum = {version="0.8",default-features=false,features=["http1","tokio","json"]}
+tokio = {version="1",features=["rt","macros","net","sync","time","signal"]}
+reqwest = {version="0.12",default-features=false,features=["rustls-tls","gzip","stream"]}
+serde = {version="1",features=["derive","rc"]}
+serde_json = {version="1",features=["raw_value","arbitrary_precision"]}
+tracing = "0.1"
+tracing-subscriber = {version="0.3",default-features=false,features=["fmt","json"]}
+uuid = {version="1",features=["v4"]}
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+async-stream = "0.3"
+
+[profile.release]
+strip = true

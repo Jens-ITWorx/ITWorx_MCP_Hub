@@ -62,3 +62,24 @@ def test_production_contextforge_healthcheck_combines_contract_and_http_health()
     assert "http://127.0.0.1:4444/health" in service
     assert "interval: 30s" in service
     assert "retries: 3" in service
+
+
+def test_single_worker_only_loads_application_in_worker() -> None:
+    import hashlib
+
+    service = _prod_contextforge_block()
+    assert 'GUNICORN_WORKERS: "1"' in service
+    assert 'GUNICORN_PRELOAD_APP: "false"' in service
+    assert "single-worker.conf:/app/gunicorn.config.py:ro" in service
+    path = ENTRYPOINT.with_name("single-worker.conf")
+    data = path.read_text(encoding="utf-8")
+    compile(data, str(path), "exec")
+    # Keep upstream lifecycle hooks intact for the pinned schema image.
+    original = data.replace(
+        "preload_app = False  # Hub single worker, retain all upstream hooks",
+        'preload_app = platform.system() != "Darwin"',
+    )
+    assert original != data
+    assert hashlib.sha256(original.encode()).hexdigest() == (
+        "77a8be986775b7780e9689e82c5031dd7b72e9183fa47825e15a24dbe2a5f43e"
+    )

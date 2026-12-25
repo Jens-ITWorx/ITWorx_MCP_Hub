@@ -10,7 +10,12 @@ RUN npm install --global pnpm@10.33.0 \
 COPY apps/web apps/web
 RUN pnpm --filter @itworx-mcp-hub/web build
 
-FROM python:3.13.16-alpine3.24@sha256:2d9aefe2fef018a7eb2c13064c89c71929800fd2e5dccdbf52ea5da5bb8d929a
+FROM rust:1.91-slim-bookworm@sha256:8514999d4786ef12efe89239e86b3d0a021b94b9d35108c8efe6c79ca7dc1a65 AS runtime-build
+WORKDIR /build
+COPY services/native-runtime/Cargo.toml services/native-runtime/Cargo.lock services/native-runtime/*.rs services/native-runtime/build.sh ./
+RUN sh build.sh
+
+FROM python:3.13.16-alpine3.24@sha256:2d9aefe2fef018a7eb2c13064c89c71929800fd2e5dccdbf52ea5da5bb8d929a AS python-service
 
 COPY infrastructure/images/install-base-security-updates.sh /tmp/install-base-security-updates.sh
 RUN sh /tmp/install-base-security-updates.sh \
@@ -68,3 +73,11 @@ WORKDIR /opt/hub
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["python", "-m", "services.runtime"]
+
+# The regular dispatcher still validates secrets before the native exec.
+FROM python-service AS native-service
+COPY --from=runtime-build --chmod=0555 /build/target/release/hub-runtime /hub-runtime
+ENV HUB_NATIVE_RUNTIME=1
+
+# Default builds of other services never require the Rust stage.
+FROM python-service AS standard-service

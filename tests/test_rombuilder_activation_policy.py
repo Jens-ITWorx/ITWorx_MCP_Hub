@@ -156,7 +156,7 @@ def test_rombuilder_dev_service_is_opt_in_and_outside_fixed_release_inventory() 
 
     from scripts.build_mcp_hub_release_images import ALL_SERVICES
 
-    assert len(ALL_SERVICES) == 17
+    assert len(ALL_SERVICES) == 18
     assert "connector-rombuilder" not in ALL_SERVICES
 
 

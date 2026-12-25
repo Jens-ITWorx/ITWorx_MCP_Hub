@@ -13,7 +13,7 @@ x-owned-service: &owned-service
     driver: json-file
     options: {max-size: "10m", max-file: "3"}
   healthcheck:
-    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+    test: ["CMD", "/bin/busybox", "wget", "-q", "-Y", "off", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
     interval: 60s
     timeout: 3s
     retries: 5
@@ -100,8 +100,8 @@ services:
       SSRF_PROTECTION_ENABLED: "true"
       SSRF_ALLOW_PRIVATE_NETWORKS: "false"
       SSRF_DNS_FAIL_CLOSED: "true"
-      SSRF_ALLOWED_NETWORKS: '["203.0.113.0/24"]'
-      UAID_ALLOWED_DOMAINS: '["example.com"]'
+      SSRF_ALLOWED_NETWORKS: '["172.31.228.0/24"]'
+      UAID_ALLOWED_DOMAINS: '["itworx.tech"]'
       GUNICORN_WORKERS: "2"
       # ContextForge only receives authenticated internal Hub traffic. Its
       # generic limiter groups every caller behind the router's single IP and
@@ -161,6 +161,10 @@ services:
       # 0 keeps the overdue signal off; set above the scheduled cadence once it runs.
       HUB_BACKUP_OVERDUE_AFTER_HOURS: "${HUB_BACKUP_OVERDUE_AFTER_HOURS:-0}"
       CONNECTOR_IDENTITY_KEY_FILE: /run/secrets/connector_identity_signing_key
+      # SHA-256 of the dashboard's analytics bearer; unset keeps /internal/analytics at 404.
+      HUB_ANALYTICS_TOKEN_SHA256: "${HUB_ANALYTICS_TOKEN_SHA256:-}"
+      # The export's own listener: only /internal/analytics, never the rest of the API.
+      HUB_ANALYTICS_LISTEN_PORT: "8081"
       REQUIRED_SECRET_FILES: /run/secrets/authentik_oidc_client_secret,/run/secrets/hub_session_signing_key,/run/secrets/contextforge_api_token,/run/secrets/hub_database_password,/run/secrets/connector_identity_signing_key
       SECRET_EXPECTED_UID: "${PUID:-10001}"
       SECRET_EXPECTED_GID: "${PGID:-10001}"
@@ -175,11 +179,13 @@ services:
       redis: {condition: service_healthy}
       contextforge: {condition: service_healthy}
     networks: [hub-control, hub-connectors, hub-data, hub-observe, hub-egress]
+    # Loopback only, never LAN or NPM: the host-side analytics pull of the dashboard.
+    ports: ["127.0.0.1:${HUB_ANALYTICS_PORT:-18444}:8081"]
 
   worker:
     <<: *owned-service
     user: "${PUID:-10001}:${PGID:-10001}"
-    build: {context: ../.., dockerfile: infrastructure/images/python-service/Dockerfile, args: {SERVICE_NAME: worker}}
+    build: {context: ../.., dockerfile: infrastructure/images/python-service/Dockerfile, target: native-service, args: {SERVICE_NAME: worker}}
     image: local/itworx-mcp-hub-worker:dev
     environment:
       APP_ENV: production
@@ -195,13 +201,18 @@ services:
       INGESTION_CONNECTOR_ENABLED: "${INGESTION_CONNECTOR_ENABLED:-false}"
       ROMBUILDER_CONNECTOR_ENABLED: "${ROMBUILDER_CONNECTOR_ENABLED:-false}"
       MCP_CLIENT_BINDINGS_JSON: '${MCP_CLIENT_BINDINGS_JSON:-[]}'
+      # Read-only Gitea access for outcome linking; same repository refs as connector-gitea.
+      GITEA_ENDPOINT: "${GITEA_ENDPOINT:-https://gitea.dev.invalid}"
+      GITEA_REPOSITORIES_JSON: '${GITEA_REPOSITORIES_JSON:-[{"project":"dev","owner":"dev","name":"dev"}]}'
+      GITEA_AUTO_DISCOVER_PROJECT: '${GITEA_AUTO_DISCOVER_PROJECT:-}'
+      WORKER_GITEA_TOKEN_FILE: /run/secrets/worker_gitea_token
+      HUB_AUDIT_PURGE_ENABLED: "${HUB_AUDIT_PURGE_ENABLED:-true}"
       REQUIRED_SECRET_FILES: /run/secrets/hub_database_password,/run/secrets/contextforge_api_token
       SECRET_EXPECTED_UID: "${PUID:-10001}"
       SECRET_EXPECTED_GID: "${PGID:-10001}"
-    secrets: [hub_database_password, contextforge_api_token]
+    secrets: [hub_database_password, contextforge_api_token, worker_gitea_token]
     volumes:
       - "../../catalog:/opt/hub/catalog:ro"
-      - "../../services/runtime/state_sync.py:/opt/hub/services/runtime/state_sync.py:ro"
     depends_on:
       control-api: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -212,9 +223,10 @@ services:
       connector-projectbrain: {condition: service_healthy}
       connector-appops: {condition: service_healthy}
       connector-stitch: {condition: service_healthy}
-    networks: [hub-control, hub-connectors, hub-data, hub-observe]
+      connector-devrunbook: {condition: service_healthy}
+    networks: [hub-control, hub-connectors, hub-data, hub-observe, hub-egress]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=2)"]
+      test: ["CMD", "/bin/busybox", "wget", "-q", "-Y", "off", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8080/health/ready"]
       interval: 10s
       timeout: 3s
       retries: 18
@@ -249,6 +261,8 @@ services:
       HUB_RATE_LIMIT_PER_MINUTE: "${HUB_RATE_LIMIT_PER_MINUTE:-600}"
       HUB_UPSTREAM_MAX_CONCURRENCY: "${HUB_UPSTREAM_MAX_CONCURRENCY:-24}"
       HUB_UPSTREAM_QUEUE_TIMEOUT_SECONDS: "${HUB_UPSTREAM_QUEUE_TIMEOUT_SECONDS:-5}"
+      # Unset keeps /metrics off: the router then answers 404 to everyone.
+      HUB_METRICS_TOKEN: "${HUB_METRICS_TOKEN:-}"
       CONNECTOR_IDENTITY_KEY_FILE: /run/secrets/connector_identity_signing_key
       INGESTION_CONNECTOR_ENABLED: "${INGESTION_CONNECTOR_ENABLED:-false}"
       DEMO_TOKEN_KEY_FILE: /run/secrets/demo_token_signing_key
@@ -260,7 +274,6 @@ services:
     secrets: [contextforge_api_token, hub_database_password, connector_identity_signing_key, demo_token_signing_key]
     volumes:
       - "../../catalog:/opt/hub/catalog:ro"
-      - "../../services/runtime/dataplane.py:/opt/hub/services/runtime/dataplane.py:ro"
       # Never silently fall back to the repository example: that would make
       # the operator's early-revocation file ineffective.
       # Mount the containing directory: the operator verifier atomically replaces
@@ -285,14 +298,12 @@ services:
 
   web:
     <<: *owned-service
-    build: {context: ../.., dockerfile: infrastructure/images/python-service/Dockerfile, args: {SERVICE_NAME: web}}
+    build: {context: ../.., dockerfile: infrastructure/images/python-service/Dockerfile, target: native-service, args: {SERVICE_NAME: web}}
     image: local/itworx-mcp-hub-web:dev
     environment:
       HUB_PUBLIC_MCP_URL: "${HUB_PUBLIC_MCP_URL:-https://mcp.example.com}"
       HUB_MCP_ADDITIONAL_OIDC_ISSUER: "${HUB_MCP_ADDITIONAL_OIDC_ISSUER:-https://auth.example-host.com/application/o/chatgpt-itworx-gitea/}"
       HUB_WORKER_URL: "http://worker:8080"
-    volumes:
-      - "../../services/runtime/web.py:/opt/hub/services/runtime/web.py:ro"
     depends_on:
       control-api: {condition: service_healthy}
       worker: {condition: service_healthy}
@@ -355,7 +366,7 @@ services:
     build: {context: ../.., dockerfile: infrastructure/images/python-service/Dockerfile, args: {SERVICE_NAME: connector-gitea}}
     image: local/itworx-mcp-hub-connector-gitea:dev
     environment:
-      GITEA_CONNECTOR_BUILD_SHA: "${GITEA_COMMIT_SHA:-unknown}"
+      GITEA_CONNECTOR_BUILD_SHA: "${HUB_SOURCE_REVISION:-unknown}"
       GITEA_ENDPOINT: "${GITEA_ENDPOINT:-https://gitea.dev.invalid}"
       GITEA_TOKEN_FILE: /run/secrets/gitea_mcp_token
       GITEA_ENABLE_PR_WRITES: "${GITEA_ENABLE_PR_WRITES:-false}"
@@ -371,8 +382,6 @@ services:
       SECRET_EXPECTED_UID: "${PUID:-10001}"
       SECRET_EXPECTED_GID: "${PGID:-10001}"
     secrets: [gitea_mcp_token, gitea_mcp_write_token, connector_identity_signing_key]
-    volumes:
-      - "../../services/runtime/connector_gitea.py:/opt/hub/services/runtime/connector_gitea.py:ro"
     depends_on: {contextforge: {condition: service_healthy}}
     networks: [hub-connectors, hub-observe, hub-egress]
 
@@ -439,6 +448,21 @@ services:
     secrets: [stitch_api_key, connector_identity_signing_key]
     depends_on: {contextforge: {condition: service_healthy}}
     networks: [hub-connectors, hub-observe, hub-egress]
+  connector-devrunbook:
+    <<: *owned-service
+    build: {context: ../.., dockerfile: infrastructure/images/python-service/Dockerfile, args: {SERVICE_NAME: connector-devrunbook}}
+    image: local/itworx-mcp-hub-connector-devrunbook:dev
+    environment:
+      DEVRUNBOOK_ENDPOINT: "${DEVRUNBOOK_ENDPOINT:-https://devrunbook.example.com/api/mcp}"
+      DEVRUNBOOK_HUB_PROJECTS: "${DEVRUNBOOK_HUB_PROJECTS:-devrunbook}"
+      DEVRUNBOOK_HUB_TOKEN_FILE: /run/secrets/devrunbook_hub_token
+      CONNECTOR_IDENTITY_KEY_FILE: /run/secrets/connector_identity_signing_key
+      REQUIRED_SECRET_FILES: /run/secrets/devrunbook_hub_token,/run/secrets/connector_identity_signing_key
+      SECRET_EXPECTED_UID: "${PUID:-10001}"
+      SECRET_EXPECTED_GID: "${PGID:-10001}"
+    secrets: [devrunbook_hub_token, connector_identity_signing_key]
+    depends_on: {contextforge: {condition: service_healthy}}
+    networks: [hub-connectors, hub-observe, hub-egress]
 
   docker-read-broker:
     <<: *owned-service
@@ -482,7 +506,7 @@ services:
     profiles: [observability]
     networks: [hub-observe]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4318/healthz', timeout=2)"]
+      test: ["CMD", "python", "-I", "-S", "-c", "from http.client import HTTPConnection; c=HTTPConnection('127.0.0.1', 4318, timeout=2); c.request('GET', '/healthz'); raise SystemExit(0 if 200 <= c.getresponse().status < 300 else 1)"]
       interval: 60s
       timeout: 3s
       retries: 5
@@ -497,31 +521,31 @@ services:
 networks:
   hub-edge:
     name: itworx-mcp-hub-edge
-    ipam: {config: [{subnet: 203.0.113.0/24}]}
+    ipam: {config: [{subnet: 172.31.220.0/24}]}
   hub-egress:
     name: itworx-mcp-hub-egress
-    ipam: {config: [{subnet: 203.0.113.0/24}]}
+    ipam: {config: [{subnet: 172.31.221.0/24}]}
   hub-control:
     name: itworx-mcp-hub-control
     internal: true
-    ipam: {config: [{subnet: 203.0.113.0/24}]}
+    ipam: {config: [{subnet: 172.31.222.0/24}]}
   hub-connectors:
     name: itworx-mcp-hub-connectors
     internal: true
     ipam:
-      config: [{subnet: 203.0.113.0/24}]
+      config: [{subnet: 172.31.228.0/24}]
   hub-broker:
     name: itworx-mcp-hub-broker
     internal: true
-    ipam: {config: [{subnet: 203.0.113.0/24}]}
+    ipam: {config: [{subnet: 172.31.223.0/24}]}
   hub-data:
     name: itworx-mcp-hub-data
     internal: true
-    ipam: {config: [{subnet: 203.0.113.0/24}]}
+    ipam: {config: [{subnet: 172.31.224.0/24}]}
   hub-observe:
     name: itworx-mcp-hub-observe
     internal: true
-    ipam: {config: [{subnet: 203.0.113.0/24}]}
+    ipam: {config: [{subnet: 172.31.225.0/24}]}
 
 volumes:
   postgres-data: {name: itworx-mcp-hub-postgres}
@@ -542,10 +566,12 @@ secrets:
   hub_session_signing_key: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/hub_session_signing_key"}
   gitea_mcp_token: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/gitea_mcp_token"}
   gitea_mcp_write_token: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/gitea_mcp_write_token"}
+  worker_gitea_token: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/worker_gitea_token"}
   mobilityops_service_token: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/mobilityops_service_token"}
   projectbrain_hub_service_token: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/projectbrain_hub_service_token"}
   appops_hub_service_token: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/appops_hub_service_token"}
   stitch_api_key: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/stitch_api_key"}
+  devrunbook_hub_token: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/devrunbook_hub_token"}
   knowledge_hub_ingestion_token: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/knowledge_hub_ingestion_token"}
   knowledge_hub_ingestion_identity_key: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/knowledge_hub_ingestion_identity_key"}
   redis_password: {file: "${SECRETS_DIR:?Set a secret directory outside Git}/redis_password"}

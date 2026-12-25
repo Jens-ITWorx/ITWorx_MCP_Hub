@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -6,8 +7,10 @@ from unittest.mock import patch
 from packages.hub_runtime import issue_broker_service_token
 from services.docker_read_broker.broker import (
     SERVICEMAP_INVENTORY_AUDIENCE,
+    BrokerError,
     ServiceMapInventoryApp,
     ServiceTokenVerifier,
+    _decode_http_response,
 )
 from services.docker_read_broker.servicemap_issuer import rotate_token
 
@@ -88,6 +91,69 @@ class InventoryScopeTests(unittest.TestCase):
             ],
             401,
         )
+
+    def test_container_removed_during_collection_is_left_out(self):
+        backend = self.app.backend
+        listed = [*backend.containers(), {"Id": "b" * 64, "Names": ["/ci-job"]}]
+        inspect = backend.inspect
+
+        def engine(container_id):
+            if container_id == _CONTAINER_ID:
+                return inspect(container_id)
+            return _decode_http_response(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}")
+
+        with (
+            patch.object(backend, "containers", lambda: listed),
+            patch.object(backend, "inspect", engine),
+        ):
+            status, result = self.request()
+        self.assertEqual(status, 200)
+        self.assertEqual([item["containerRef"] for item in result["items"]], [_CONTAINER_ID])
+
+    def test_other_engine_errors_and_an_emptied_inventory_still_fail(self):
+        for response, status in ((b"500 Error", 502), (b"404 Not Found", 503)):
+            raw = b"HTTP/1.1 " + response + b"\r\nContent-Length: 2\r\n\r\n{}"
+            with patch.object(
+                self.app.backend, "inspect", lambda _id, raw=raw: _decode_http_response(raw)
+            ):
+                self.assertEqual(self.request()[0], status)
+
+    def test_next_attempt_gets_the_running_collection(self):
+        backend, calls = self.app.backend, []
+        inspect, busy, go = backend.inspect, threading.Event(), threading.Event()
+
+        def slow(container_id):
+            calls.append(container_id)
+            busy.set()
+            go.wait(5)
+            return inspect(container_id)
+
+        results = []
+        with patch.object(backend, "inspect", slow):
+            threads = [
+                threading.Thread(target=lambda: results.append(self.request())) for _ in range(2)
+            ]
+            threads[0].start()
+            busy.wait(5)
+            threads[1].start()
+            go.set()
+            for thread in threads:
+                thread.join(5)
+        self.assertEqual([status for status, _ in results], [200, 200])
+        self.assertEqual(len(calls), 1)
+
+    def test_result_is_reused_only_briefly_and_failures_are_not_kept(self):
+        backend = self.app.backend
+        with patch("services.docker_read_broker.broker.time.monotonic") as clock:
+            clock.return_value = 100.0
+            self.assertEqual(self.request()[0], 200)
+            unavailable = BrokerError("BROKER_SOCKET_UNAVAILABLE", "x", 503)
+            with patch.object(backend, "containers", side_effect=unavailable):
+                clock.return_value = 109.0
+                self.assertEqual(self.request()[0], 200)
+                clock.return_value = 111.0
+                self.assertEqual(self.request()[0], 503)
+            self.assertEqual(self.request()[0], 200)
 
     def test_rotated_token_expires_and_replacement_remains_valid(self):
         with tempfile.TemporaryDirectory() as directory:

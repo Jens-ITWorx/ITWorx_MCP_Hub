@@ -1,0 +1,139 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Devrunbook Prompt Preview",
+    "slug": "devrunbook-prompt-preview"
+  },
+  "spec": {
+    "canonicalName": "devrunbook.prompt.preview",
+    "version": "1.0.0",
+    "connectorType": "devrunbook",
+    "description": "Compose the exact prompt for a playbook, optionally against a project profile revision, without saving anything. Returns the rendered prompt, its digest, compatibility, lint findings and export readiness. The client executes the prompt; DevRunbook never runs it.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "playbook"
+      ],
+      "properties": {
+        "playbook": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+        },
+        "version": {
+          "description": "Defaults to the current version",
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "repositoryProfileRevisionId": {
+          "description": "profile.revisionId from get_project",
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "inputs": {
+          "default": {},
+          "description": "Values for the playbook inputs, keyed by input id",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "additionalProperties": {}
+        },
+        "workMode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "autonomyLevel": {
+          "type": "string",
+          "enum": [
+            "observe",
+            "diagnose",
+            "plan",
+            "implement",
+            "verify",
+            "repair"
+          ]
+        },
+        "targetAgent": {
+          "description": "The agent that will run the prompt; adds short runner notes for it. Defaults to any.",
+          "type": "string",
+          "enum": [
+            "any",
+            "codex",
+            "claude-code",
+            "hermes"
+          ]
+        },
+        "detail": {
+          "description": "compact drops optional workflow steps, non-blocking checks and most failure policy; short keeps only the approach, commands, blocking checks and notes. Defaults to full.",
+          "type": "string",
+          "enum": [
+            "full",
+            "compact",
+            "short"
+          ]
+        },
+        "externalReferences": {
+          "description": "Schemas or contracts from other repositories that this task depends on. They are rendered as read-only references; DevRunbook does not fetch them.",
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "repository",
+              "path",
+              "purpose"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "repository": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
+              "ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "purpose": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              }
+            }
+          }
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 60000,
+      "maxOutputBytes": 1048576,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
 import secrets
 import threading
 from collections.abc import Callable
@@ -40,12 +41,15 @@ def _pkce_challenge(verifier: str) -> str:
 
 
 _MAX_PENDING_LOGINS = 10_000
+_LOGIN_TTL = timedelta(minutes=10)
+_LOGIN_COOKIE_VALUE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
 
 @dataclass(frozen=True)
 class _PendingLogin:
     nonce: str
     code_verifier: str
+    browser_hash: str
     expires_at: datetime
 
 
@@ -194,13 +198,41 @@ class BFFService:
         self._pending: dict[str, _PendingLogin] = {}
         self._lock = threading.RLock()
 
-    def begin_login(self, *, now: datetime | None = None) -> str:
+    @property
+    def login_cookie_name(self) -> str:
+        return f"{self.settings.cookie_name}_login"
+
+    @staticmethod
+    def login_browser(cookie: str | None) -> str:
+        """The browser secret of a login: the one it already holds, or a new one.
+
+        Reusing it lets logins started in several tabs all finish. It grants nothing by
+        itself: every login still needs its own single-use state.
+        """
+        if cookie is not None and _LOGIN_COOKIE_VALUE.fullmatch(cookie):
+            return cookie
+        return secrets.token_urlsafe(32)
+
+    def login_cookie(self, browser: str) -> str:
+        cookie = SimpleCookie()
+        cookie[self.login_cookie_name] = browser
+        morsel = cookie[self.login_cookie_name]
+        morsel["httponly"] = True
+        morsel["secure"] = self.settings.secure_cookie
+        # Lax, not Strict: the provider sends the browser back with a cross-site redirect.
+        morsel["samesite"] = "lax"
+        morsel["path"] = "/auth"
+        morsel["max-age"] = int(_LOGIN_TTL.total_seconds())
+        return morsel.OutputString()
+
+    def begin_login(self, *, browser: str, now: datetime | None = None) -> str:
         reference = now or datetime.now(UTC)
         state = secrets.token_urlsafe(32)
         pending = _PendingLogin(
             nonce=secrets.token_urlsafe(24),
             code_verifier=secrets.token_urlsafe(48),
-            expires_at=reference + timedelta(minutes=10),
+            browser_hash=_hash(browser),
+            expires_at=reference + _LOGIN_TTL,
         )
         with self._lock:
             # Starting a login needs no credentials, so abandoned attempts must not
@@ -224,12 +256,21 @@ class BFFService:
         *,
         code: str,
         state: str,
+        browser: str | None,
         now: datetime | None = None,
     ) -> SessionCookie:
         reference = now or datetime.now(UTC)
         with self._lock:
             pending = self._pending.pop(_hash(state), None)
         if pending is None or pending.expires_at <= reference:
+            raise InvalidState()
+        # Only the browser that started this login may finish it. Otherwise a callback URL
+        # sent to someone else would sign them in to the sender's session.
+        if (
+            browser is None
+            or not _LOGIN_COOKIE_VALUE.fullmatch(browser)
+            or not hmac.compare_digest(_hash(browser), pending.browser_hash)
+        ):
             raise InvalidState()
         token_set = self.provider.exchange_code(code=code, code_verifier=pending.code_verifier)
         raw_token = token_set.id_token or token_set.access_token

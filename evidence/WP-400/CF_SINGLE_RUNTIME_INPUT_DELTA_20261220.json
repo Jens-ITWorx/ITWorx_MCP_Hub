@@ -1,0 +1,13 @@
+{
+  "previousBuilderSha256": "037cfd429452a7289220fd6808cad6023a972104dc0e603b4ae96ef18fca3197",
+  "candidateInputsSha256": {
+    "scripts/build_contextforge_compat_image.sh": "b08beb20b6b8e7237d1ae3c4ca7a47db657fec3157e874ea0004143b92e36909",
+    "infrastructure/images/contextforge/runtime.layer": "f32a54f71c45f1c96139ede267e2cd81c9c227eb96ff90219cc1649d04831a5b",
+    "services/native-runtime/one_worker.py": "79a141c25f12dd3adf481abf287bd9334c9c18f2d31fd14311ae38db1e089b51",
+    "services/native-runtime/run-single.sh": "dca2c0ad28b6869f4ea30d01c6d9f1bc516f4f7613984d07bd5ee41a0faa7989",
+    "scripts/contextforge_inventory_columns.py": "c2af3320ee112384cc34e809a604e06d360cffa8609130be76aa703be5855345",
+    "scripts/contextforge_lazy_providers.py": "d28fabf4239be57b7b68c35bbffa97f064b796976e6311c44fac494f77a87592",
+    "scripts/contextforge_install_runtime.py": "2a21069c2e8603f0c40f44eaed045335af05f987727f7ea4f1d1634c7de45769"
+  },
+  "deployed": false
+}

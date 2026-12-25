@@ -12,13 +12,13 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import Tool as MCPTool
-from mcp_types import ToolAnnotations
 from pydantic import Field, StrictBool, StrictInt, StrictStr
 
 from connectors.rombuilder import ROMbuilderConnector
 from packages.connector_kit import (
     ConnectorContext,
     ROMbuilderClient,
+    ROMbuilderError,
     ROMbuilderFileTokenProvider,
     ROMbuilderSettings,
     ToolPublication,
@@ -35,13 +35,14 @@ from packages.connector_kit.rombuilder_schemas import (
 )
 from packages.hub_runtime.rombuilder_managed_inputs import FixedManagedActivationSourceV2
 
+from .catalog_contracts import publish_catalog_contracts
 from .common import (
     connector_context,
     load_connector_identity_key,
     load_json_environment,
     request_headers,
 )
-from .mcp_server import add_operational_routes, add_workflow_prompts, run_mcp
+from .mcp_server import add_operational_routes, add_workflow_prompts, failed_result, run_mcp
 from .rombuilder_activation_admission import ROMBUILDER_TOOLS, request_connector_admission
 
 DraftId = Annotated[StrictStr, Field(min_length=1, max_length=300)]
@@ -82,7 +83,6 @@ class _ROMbuilderMCPServer(MCPServer[Any]):
                     update={
                         "input_schema": deepcopy(publication.input_schema),
                         "output_schema": deepcopy(publication.output_schema),
-                        "annotations": ToolAnnotations(read_only_hint=publication.read_only),
                     }
                 )
             )
@@ -100,7 +100,14 @@ class _ROMbuilderMCPServer(MCPServer[Any]):
                 validator.validate(arguments)
             except (ValidationError, TypeError, ValueError):
                 raise ToolError("Invalid ROMbuilder tool arguments") from None
-        return await super().call_tool(name, arguments, context)
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as error:
+            # Its code tells the caller what to do; the library reduces it to
+            # "Error executing tool".
+            if isinstance(error.__cause__, ROMbuilderError):
+                return failed_result(name, error.__cause__)
+            raise
 
 
 def _truthy(value: str | None) -> bool:
@@ -125,6 +132,7 @@ def build_connector() -> tuple[ROMbuilderConnector, set[str]]:
         raise ValueError("an enabled rombuilder/prod client binding is required")
     settings = ROMbuilderSettings(
         base_url=os.environ["ROMBUILDER_ENDPOINT"],
+        status_read_seconds=40.0,
         token_reference=os.environ.get(
             "ROMBUILDER_SERVICE_TOKEN_FILE",
             "/run/secrets/rombuilder_mcp_service_token",
@@ -353,6 +361,8 @@ def build_server() -> MCPServer[Any]:
     async def playtest_status(context: Context[Any, Any]) -> dict[str, Any]:
         return connector.playtest_status(current(context))
 
+    # The connector publishes the schemas itself; the catalog adds text and hints.
+    publish_catalog_contracts(server, "rombuilder", input_schemas=False)
     return server
 
 

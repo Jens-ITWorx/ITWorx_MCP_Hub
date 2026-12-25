@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from services.docker_read_broker import (
@@ -20,11 +21,13 @@ from services.docker_read_broker import (
 )
 from services.docker_read_broker.broker import (
     BrokerError,
+    DockerEngineBackend,
     Registration,
     _decode_docker_log_stream,
     _decode_http_response,
     _json_query,
     _storage_rows,
+    redact_log_line,
 )
 from services.docker_read_broker.server import _load_registrations
 
@@ -139,12 +142,62 @@ assert callable(issue_service_token)
             "%7B%22status%22%3A%5B%22running%22%5D%7D",
         )
 
-    def test_docker_storage_projection_is_bounded_and_structured(self) -> None:
-        rows = _storage_rows({"Driver": "btrfs", "DockerRootDir": "/secret/host/path"})
-        self.assertEqual(
-            rows, [{"name": "docker-root", "driver": "btrfs", "usageBytes": 0, "capacityBytes": 0}]
+    def test_host_reports_real_uptime_and_memory_and_null_when_unreadable(self) -> None:
+        class Engine(DockerEngineBackend):
+            def _get(self, path: str):
+                return {"/version": {"Version": "27.0.0"}, "/info": {"Name": "Tower"}}[path]
+
+        def host(proc: Path) -> dict:
+            app, token = make_app(Engine(proc_root=proc))
+            status, body = app.handle("GET", "/v1/host", {"Authorization": f"Bearer {token}"})
+            self.assertEqual(status, 200)
+            return body
+
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            unreadable = host(proc)
+            self.assertIsNone(unreadable["uptimeSeconds"])
+            self.assertIsNone(unreadable["memoryUsedBytes"])
+
+            (proc / "uptime").write_text("86461.57 1012345.10\n", encoding="ascii")
+            (proc / "meminfo").write_text(
+                "MemTotal:       65536 kB\nMemFree:         1000 kB\nMemAvailable:    16384 kB\n",
+                encoding="ascii",
+            )
+            readable = host(proc)
+            self.assertEqual(readable["uptimeSeconds"], 86461)
+            self.assertEqual(readable["memoryUsedBytes"], (65536 - 16384) * 1024)
+
+            (proc / "uptime").write_text("soon\n", encoding="ascii")
+            (proc / "meminfo").write_text("MemTotal:       65536 kB\n", encoding="ascii")
+            garbled = host(proc)
+            self.assertIsNone(garbled["uptimeSeconds"])
+            self.assertIsNone(garbled["memoryUsedBytes"])
+
+        manifest = json.loads(
+            (
+                Path(__file__).resolve().parents[1] / "catalog/tools/unraid-host-status.yaml"
+            ).read_text(encoding="utf-8")
         )
-        self.assertNotIn("DockerRootDir", repr(rows))
+        properties = manifest["spec"]["outputSchema"]["properties"]
+        for name in ("uptimeSeconds", "memoryUsedBytes"):
+            self.assertEqual(properties[name]["type"], ["integer", "null"])
+
+    def test_docker_storage_projection_is_bounded_and_structured(self) -> None:
+        target = "services.docker_read_broker.broker.shutil.disk_usage"
+        with patch(target, return_value=SimpleNamespace(total=500, used=400, free=100)):
+            rows = _storage_rows({"Driver": "btrfs", "DockerRootDir": "/secret/host/path"})
+        self.assertEqual(
+            rows,
+            [{"name": "docker-root", "driver": "btrfs", "usageBytes": 400, "capacityBytes": 500}],
+        )
+        self.assertNotIn("/secret/host/path", repr(rows))
+
+    def test_unmeasured_docker_storage_is_unknown_and_not_zero(self) -> None:
+        with patch("services.docker_read_broker.broker.shutil.disk_usage", side_effect=OSError):
+            row = _storage_rows({"Driver": "btrfs"})[0]
+        self.assertIsNone(row["usageBytes"])
+        self.assertIsNone(row["capacityBytes"])
 
     def test_runtime_registration_resolves_stable_compose_labels(self) -> None:
         document = {
@@ -188,6 +241,133 @@ assert callable(issue_service_token)
             with patch.dict(os.environ, {"BROKER_REGISTRATIONS_FILE": str(path)}):
                 with self.assertRaisesRegex(SystemExit, "registration validation failed"):
                     _load_registrations(AmbiguousLabelBackend())
+
+    def test_a_missing_target_does_not_stop_the_broker_and_is_found_once_it_exists(self) -> None:
+        def target(name: str) -> dict:
+            return {
+                "registeredId": f"ludarium-{name}",
+                "project": "ludarium",
+                "environment": "prod",
+                "match": {"composeProject": "ludarium", "service": name},
+                "allowedReads": ["inspect", "health", "logs"],
+            }
+
+        document = {"defaultDecision": "deny", "containers": [target("web"), target("api")]}
+        backend = FakeDockerBackend()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "registrations.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            with patch.dict(os.environ, {"BROKER_REGISTRATIONS_FILE": str(path)}):
+                store = _load_registrations(backend)
+        secret = "test-broker-secret"  # noqa: S105
+        app = BrokerApp(backend, store, ServiceTokenVerifier(secret))
+        headers = {"Authorization": f"Bearer {issue_service_token(secret, 'ludarium', 'prod')}"}
+
+        def listed() -> list[str]:
+            status, body = app.handle("GET", "/v1/containers", headers)
+            self.assertEqual(status, 200)
+            return [item["containerRef"] for item in body["items"]]
+
+        self.assertEqual(listed(), ["ludarium-web"])
+        status, body = app.handle("GET", "/v1/containers/ludarium-api/health", headers)
+        self.assertEqual((status, body["code"]), (404, "BROKER_TARGET_NOT_FOUND"))
+
+        web = backend._containers["container-web-001"]
+        labels = {**web["Config"]["Labels"], "com.docker.compose.service": "api"}
+        backend._containers["container-api-001"] = {
+            **web,
+            "Id": "container-api-001",
+            "Config": {**web["Config"], "Labels": labels},
+        }
+        self.assertEqual(listed(), ["ludarium-api", "ludarium-web"])
+        self.assertEqual(app.handle("GET", "/v1/containers/ludarium-api", headers)[0], 200)
+
+    def test_a_recreated_container_is_found_again(self) -> None:
+        backend = FakeDockerBackend()
+        app, token = make_app(backend)
+        headers = {"Authorization": f"Bearer {token}"}
+        backend._containers["container-web-002"] = {
+            **backend._containers.pop("container-web-001"),
+            "Id": "container-web-002",
+        }
+        backend._logs["container-web-002"] = ["INFO started again"]
+
+        status, body = app.handle("GET", "/v1/containers", headers)
+        self.assertEqual((status, len(body["items"])), (200, 1))
+        for suffix in ("", "/health", "/logs"):
+            status, body = app.handle("GET", f"/v1/containers/ludarium-web{suffix}", headers)
+            self.assertEqual(status, 200, suffix)
+        self.assertEqual(body["lines"], ["INFO started again"])
+
+    def test_two_containers_with_the_registered_labels_are_denied_at_request_time(self) -> None:
+        app, token = make_app(AmbiguousLabelBackend())
+        headers = {"Authorization": f"Bearer {token}"}
+        status, body = app.handle("GET", "/v1/containers/ludarium-web/logs", headers)
+        self.assertEqual((status, body["code"]), (409, "BROKER_TARGET_AMBIGUOUS"))
+        status, body = app.handle("GET", "/v1/containers", headers)
+        self.assertEqual((status, body["items"]), (200, []))
+
+    def test_log_redaction_covers_json_urls_and_basic_authorization(self) -> None:
+        for line, secret in (
+            ('{"user":"hub","password":"hunter2 with space","ok":true}', "hunter2 with space"),
+            ('{"access_token": "ab\\"cd", "n": 1}', 'ab\\"cd'),
+            ('{"msg":"{\\"client_secret\\":\\"abc123\\",\\"n\\":1}"}', "abc123"),
+            ('{"password":"cut off before the closing quo', "cut off before"),
+            ("api_key: 'abc def'", "abc def"),
+            ("connect postgres://hub:S3cretPw@postgres:5432/hub failed", "S3cretPw"),
+            ("redis://:p@ss@redis:6379/0", "p@ss"),
+            ("amqp://hub:ab/cd@mq/vhost", "ab/cd"),
+            ("Authorization: Basic aHViOnNlY3JldA==", "aHViOnNlY3JldA"),
+            ('{"authorization":"Basic aHViOnNlY3JldA==","n":1}', "aHViOnNlY3JldA"),
+            ("Authorization: token 0123456789abcdef", "0123456789abcdef"),
+            ("Authorization: Bearer super-secret-token", "super-secret-token"),
+            ("HUB_DATABASE_PASSWORD=plain-value next", "plain-value"),
+        ):
+            with self.subTest(line=line):
+                redacted, count = redact_log_line(line)
+                self.assertNotIn(secret, redacted)
+                self.assertIn("<redacted>", redacted)
+                self.assertEqual(count, 1)
+        redacted, _ = redact_log_line('{"user":"hub","password":"hunter2","ok":true}')
+        self.assertEqual(
+            json.loads(redacted), {"user": "hub", "password": "<redacted>", "ok": True}
+        )
+        redacted, _ = redact_log_line("connect postgres://hub:S3cretPw@postgres:5432/hub failed")
+        self.assertEqual(redacted, "connect postgres://hub:<redacted>@postgres:5432/hub failed")
+
+    def test_log_redaction_leaves_ordinary_text_alone(self) -> None:
+        for line in (
+            "GET http://web:8080/api?email=jan@example.test 200",
+            "cloned ssh://git@gitea.example.test:2222/jens/hub.git",
+            "Basic usage: see https://example.test/docs",
+            'WWW-Authenticate: Basic realm="Hub"',
+            '{"tokenCount": 12, "message": "password changed", "secretName": "db"}',
+            '{"token": null, "password": false}',
+            "listening on http://0.0.0.0:8080, admin@example.test notified",
+            "used 512 tokens: 300 in, 212 out",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(redact_log_line(line), (line, 0))
+
+    def test_a_private_key_over_several_log_lines_is_redacted(self) -> None:
+        backend = FakeDockerBackend()
+        kind = "PRIVATE KEY"
+        backend._logs["container-web-001"] = [
+            "before",
+            f"-----BEGIN {kind}-----",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+            f"-----END {kind}-----",
+            "after",
+        ]
+        app, token = make_app(backend)
+        status, body = app.handle(
+            "GET", "/v1/containers/ludarium-web/logs", {"Authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            body["lines"], ["before", "<redacted>", "<redacted>", "<redacted>", "after"]
+        )
+        self.assertEqual(body["redactionsApplied"], 1)
 
     def test_only_registered_safe_inventory_is_returned(self) -> None:
         app, token = make_app()

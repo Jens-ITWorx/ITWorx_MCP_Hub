@@ -19,6 +19,8 @@ from .managed_validation import (
 class FakeGiteaServer:
     """A tiny bounded Gitea API fixture with observable requests and no network."""
 
+    max_response_items = 50
+
     def __init__(
         self,
         *,
@@ -105,10 +107,17 @@ class FakeGiteaServer:
             {"sha": "b" * 40, "commit": {"message": "Document the API", "author": {"name": "Lin"}}},
             {"sha": "c" * 40, "commit": {"message": "Add tests", "author": {"name": "Kai"}}},
         ]
+        self._branch_commits: dict[str, list[dict[str, Any]]] = {}
         self._compare_commits = [self._commits[0]]
         self._reverse_compare_commits: list[dict[str, Any]] = []
         self._releases = [
-            {"tag_name": "v1.0.0", "name": "First release", "draft": False, "prerelease": False}
+            {
+                "tag_name": "v1.0.0",
+                "name": "First release",
+                "draft": False,
+                "prerelease": False,
+                "published_at": "2026-08-01T10:00:00Z",
+            }
         ]
         self._issues = [
             {
@@ -116,6 +125,8 @@ class FakeGiteaServer:
                 "title": "Bounded read API",
                 "state": "open",
                 "html_url": "https://gitea.example/acme/hub/issues/1",
+                "updated_at": "2026-08-01T10:00:00Z",
+                "labels": [],
             }
         ]
         self._pulls: list[dict[str, Any]] = [
@@ -170,6 +181,8 @@ class FakeGiteaServer:
             "status": "completed",
             "conclusion": "success",
         }
+        self._more_action_jobs: list[dict[str, Any]] = []
+        self._more_action_runs: list[dict[str, Any]] = []
         self._action_job_logs = "all checks passed\n"
 
     def transport(self) -> httpx.MockTransport:
@@ -200,7 +213,8 @@ class FakeGiteaServer:
                 repositories = list(self._repos.values())
                 if query.get("private") == ["true"]:
                     repositories = [item for item in repositories if item.get("private") is True]
-                return self._json(200, {"ok": True, "data": repositories}, request)
+                found = self._page_of(repositories, query)
+                return self._json(200, {"ok": True, "data": found}, request)
             return self._json(
                 200,
                 {
@@ -244,8 +258,6 @@ class FakeGiteaServer:
                         "name": "hub",
                         "owner": {"login": "acme"},
                     },
-                    "updated_at": "2026-08-01T10:00:00Z",
-                    "labels": [],
                 }
                 for item in self._issues
                 if state == "all" or item.get("state") == state
@@ -322,7 +334,10 @@ class FakeGiteaServer:
                 return self._json(200, matched_branch, request)
             return self._paged(self._branches, query, request)
         if parts[2] == "commits" and len(parts) == 3:
-            return self._paged(self._commits, query, request)
+            listed_branch = query.get("sha", [""])[0]
+            return self._paged(
+                self._branch_commits.get(listed_branch, self._commits), query, request
+            )
         if parts[2:4] == ["git", "commits"] and len(parts) == 5:
             return self._json(
                 200,
@@ -367,6 +382,8 @@ class FakeGiteaServer:
                     "title": body.get("title", ""),
                     "state": "open",
                     "html_url": f"https://gitea.example/acme/hub/issues/{len(self._issues) + 1}",
+                    "updated_at": "2026-08-01T10:00:00Z",
+                    "labels": [],
                 }
                 self._issues.append(created_issue)
                 return self._json(201, created_issue, request)
@@ -396,7 +413,12 @@ class FakeGiteaServer:
                     },
                     request,
                 )
-            return self._paged(self._issues, query, request)
+            state = query.get("state", ["open"])[0]
+            listed = [item for item in self._issues if state in {"all", item.get("state")}]
+            if query.get("type", [""])[0] != "issues":
+                # Gitea counts a pull request as an issue unless the caller filters.
+                listed += [pull for pull in self._pulls if state in {"all", pull.get("state")}]
+            return self._paged(listed, query, request)
         if parts[2] == "pulls" and len(parts) == 3:
             if request.method == "POST":
                 created_pull = {
@@ -536,14 +558,16 @@ class FakeGiteaServer:
             self._action_job["name"] = "full"
             return self._json(200, self._action_run, request)
         if parts[2:4] == ["actions", "runs"] and len(parts) == 4:
-            return self._json(200, {"workflow_runs": [self._action_run]}, request)
+            runs = [self._action_run, *self._more_action_runs]
+            return self._json(200, {"workflow_runs": self._page_of(runs, query)}, request)
         if parts[2:4] == ["actions", "runs"] and len(parts) == 6 and parts[5] == "rerun":
             self._action_run.update(status="queued", conclusion="")
             return httpx.Response(204, request=request)
         if parts[2:4] == ["actions", "runs"] and len(parts) == 5:
             return self._json(200, self._action_run, request)
         if parts[2:4] == ["actions", "runs"] and len(parts) == 6 and parts[5] == "jobs":
-            return self._json(200, {"jobs": [self._action_job]}, request)
+            jobs = self._page_of([self._action_job, *self._more_action_jobs], query)
+            return self._json(200, {"jobs": jobs}, request)
         if parts[2:4] == ["actions", "jobs"] and len(parts) == 6 and parts[5] == "logs":
             return httpx.Response(
                 200,
@@ -662,10 +686,16 @@ class FakeGiteaServer:
     def _paged(
         self, items: list[dict[str, Any]], query: dict[str, list[str]], request: httpx.Request
     ) -> httpx.Response:
+        return self._json(200, self._page_of(items, query), request)
+
+    def _page_of(
+        self, items: list[dict[str, Any]], query: dict[str, list[str]]
+    ) -> list[dict[str, Any]]:
         page = max(int(query.get("page", ["1"])[0]), 1)
-        limit = max(int(query.get("limit", ["100"])[0]), 1)
+        # Gitea silently lowers the limit to its MAX_RESPONSE_ITEMS setting.
+        limit = min(max(int(query.get("limit", ["100"])[0]), 1), self.max_response_items)
         start = (page - 1) * limit
-        return self._json(200, items[start : start + limit], request)
+        return items[start : start + limit]
 
     @staticmethod
     def _json(

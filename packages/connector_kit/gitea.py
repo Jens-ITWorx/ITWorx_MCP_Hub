@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import ipaddress
 import json
 import re
+import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import RLock
+from threading import RLock, local
 from typing import Any, Protocol, cast
 from urllib.parse import quote, urljoin, urlparse
 from uuid import UUID
@@ -20,6 +23,13 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .text_window import utf8_window
+
+_READ_RETRY_HINT = "Retry the unchanged read after the bounded backoff."
+_WRITE_UNANSWERED_HINT = (
+    "Gitea may have applied this write. Read the current state before repeating it."
+)
+# A log beyond this size is not worth reading to its end.
+_LOG_STREAM_LIMIT_BYTES = 64 * 1024 * 1024
 
 
 class GiteaError(RuntimeError):
@@ -77,6 +87,74 @@ class GiteaError(RuntimeError):
             "actualState": self.actual_state,
             "recoveryHint": self.recovery_hint,
         }
+
+
+# Gitea silently lowers ``limit`` to its MAX_RESPONSE_ITEMS setting, 50 by default. Asking
+# for more makes a full page look like a short, final one.
+GITEA_PAGE_SIZE = 50
+_SMALLEST_PAGE_SIZE = 5
+
+_PageLoader = Callable[[int, int], list[dict[str, Any]]]
+_PageResult = tuple[list[dict[str, Any]], bool]
+
+
+def _with_smaller_pages(read: Callable[[int], _PageResult], size: int) -> _PageResult:
+    """Retry a paged read with smaller pages while a page exceeds the response budget."""
+
+    while True:
+        try:
+            return read(size)
+        except GiteaError as exc:
+            if exc.code != "GITEA_RESPONSE_TOO_LARGE" or size <= _SMALLEST_PAGE_SIZE:
+                raise
+            size = max(size // 3, _SMALLEST_PAGE_SIZE)
+
+
+def read_all_pages(
+    load: _PageLoader, *, max_items: int = 1_000, strict: bool = False
+) -> _PageResult:
+    """Read a paged route to its end; the flag says that ``max_items`` cut the list short.
+
+    A page shorter than requested ends the list, which holds as long as the server allows
+    pages of GITEA_PAGE_SIZE. ``strict`` reads on until an empty page, for decisions that
+    must not depend on that server setting.
+    """
+
+    def read(size: int) -> _PageResult:
+        items: list[dict[str, Any]] = []
+        previous: list[dict[str, Any]] | None = None
+        page = 1
+        while len(items) <= max_items:
+            batch = load(page, size)
+            # A repeated page comes from a route without paging, which returned everything.
+            if not batch or batch == previous:
+                return items, False
+            items.extend(batch)
+            if len(batch) != size and not strict:
+                break
+            previous = batch
+            page += 1
+        return items[:max_items], len(items) > max_items
+
+    return _with_smaller_pages(read, GITEA_PAGE_SIZE)
+
+
+def read_window(load: _PageLoader, offset: int, limit: int) -> _PageResult:
+    """Read ``limit`` items from ``offset``; the flag says that more items may follow."""
+
+    def read(size: int) -> _PageResult:
+        page, skip = offset // size + 1, offset % size
+        items: list[dict[str, Any]] = []
+        while len(items) < skip + limit:
+            batch = load(page, size)
+            items.extend(batch)
+            if len(batch) < size:
+                return items[skip : skip + limit], len(items) > skip + limit
+            page += 1
+        return items[skip : skip + limit], True
+
+    aligned = limit <= GITEA_PAGE_SIZE and offset % limit == 0
+    return _with_smaller_pages(read, limit if aligned else GITEA_PAGE_SIZE)
 
 
 def _access_denied(status: int, method: str, path: str) -> GiteaError:
@@ -238,6 +316,7 @@ class GiteaRepositoryRegistry:
     ) -> None:
         self._repositories = {item.repository_ref: item for item in repositories}
         self._project_aliases = dict(project_aliases or {})
+        self._reference_aliases: dict[tuple[UUID, str], str] = {}
         self._lock = RLock()
         if len(self._repositories) != len(repositories):
             raise ValueError("repository_ref values must be unique")
@@ -253,10 +332,22 @@ class GiteaRepositoryRegistry:
         project_slug: str,
         repositories: list[dict[str, Any]],
     ) -> None:
-        """Add repositories visible to the scoped read token without changing stable refs."""
+        """Add repositories visible to the scoped read token without changing stable refs.
+
+        A repository that shares its reference with another one gets a longer reference.
+        Every reference it could have had before that other one appeared keeps resolving to
+        it, unless an older repository claims the same one.
+        """
+        # The Gitea ID grows with creation, so a newcomer never takes an earlier reference.
+        repositories = sorted(
+            repositories,
+            key=lambda payload: (
+                payload["id"] if isinstance(payload.get("id"), int) else sys.maxsize
+            ),
+        )
         with self._lock:
-            registered_coordinates = {
-                item.qualified_name.casefold() for item in self._repositories.values()
+            registered = {
+                item.qualified_name.casefold(): item for item in self._repositories.values()
             }
             name_counts: dict[str, int] = {}
             for payload in repositories:
@@ -269,26 +360,36 @@ class GiteaRepositoryRegistry:
                     str(owner_payload.get("login", "")) if isinstance(owner_payload, dict) else ""
                 )
                 name = str(payload.get("name", ""))
-                if not owner or not name or f"{owner}/{name}".casefold() in registered_coordinates:
-                    continue
                 base = re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")[:120]
-                if not base:
+                if not owner or not base:
                     continue
+                coordinates = f"{owner}/{name}".casefold()
                 owner_part = re.sub(r"[^a-z0-9]+", "-", owner.casefold()).strip("-")
-                repository_ref = f"all-{base}"[:128]
-                if name_counts.get(name.casefold(), 0) > 1 or repository_ref in self._repositories:
-                    repository_ref = f"all-{owner_part}-{base}"[:128]
-                if not repository_ref or repository_ref in self._repositories:
-                    continue
-                self._repositories[repository_ref] = RegisteredRepository(
-                    repository_ref=repository_ref,
-                    project_id=project_id,
-                    owner=owner,
-                    name=name,
-                    source_uri=f"itworx-git://{project_slug}/{repository_ref}",
-                    private=bool(payload.get("private", True)),
-                )
-                registered_coordinates.add(f"{owner}/{name}".casefold())
+                digest = hashlib.sha256(coordinates.encode("utf-8")).hexdigest()[:8]
+                qualified = f"all-{owner_part}-{base}"[:128]
+                references = (f"all-{base}"[:128], qualified, f"{qualified[:119]}-{digest}")
+                item = registered.get(coordinates)
+                if item is None:
+                    first = 1 if name_counts.get(name.casefold(), 0) > 1 else 0
+                    repository_ref = next(
+                        (ref for ref in references[first:] if ref not in self._repositories), None
+                    )
+                    if repository_ref is None:
+                        continue
+                    item = RegisteredRepository(
+                        repository_ref=repository_ref,
+                        project_id=project_id,
+                        owner=owner,
+                        name=name,
+                        source_uri=f"itworx-git://{project_slug}/{repository_ref}",
+                        private=bool(payload.get("private", True)),
+                    )
+                    self._repositories[repository_ref] = item
+                    registered[coordinates] = item
+                for reference in references:
+                    self._reference_aliases.setdefault(
+                        (item.project_id, reference), item.repository_ref
+                    )
 
     def list(self, project_id: UUID) -> list[RegisteredRepository]:
         project_id = self._project_id(project_id)
@@ -310,11 +411,16 @@ class GiteaRepositoryRegistry:
                     and repository_ref.startswith("all-")
                 ):
                     self._repositories.pop(repository_ref, None)
+                    for alias, target in tuple(self._reference_aliases.items()):
+                        if target == repository_ref:
+                            self._reference_aliases.pop(alias, None)
 
     def resolve(self, project_id: UUID, repository_ref: str) -> RegisteredRepository:
         project_id = self._project_id(project_id)
         with self._lock:
-            item = self._repositories.get(repository_ref)
+            item = self._repositories.get(repository_ref) or self._repositories.get(
+                self._reference_aliases.get((project_id, repository_ref), "")
+            )
             if item is None:
                 qualified_name = repository_ref.casefold()
                 matches = [
@@ -358,11 +464,22 @@ class GiteaClient:
             follow_redirects=False,
             transport=transport,
         )
+        self._thread_limits = local()
         self._version_lock = RLock()
         self._version_cache: tuple[float, dict[str, Any]] | None = None
 
     def close(self) -> None:
         self._client.close()
+
+    @contextmanager
+    def time_limit(self, deadline: float) -> Iterator[None]:
+        """Keep the requests of this thread within one ``time.monotonic`` deadline."""
+
+        self._thread_limits.deadline = deadline
+        try:
+            yield
+        finally:
+            self._thread_limits.deadline = None
 
     def _path(self, *parts: str) -> str:
         if any(not part or not self._path_part.fullmatch(part) for part in parts):
@@ -370,6 +487,25 @@ class GiteaClient:
         # Keep paths relative: a leading slash would make httpx discard the
         # /api/v1/ base path and silently call the Gitea web routes instead.
         return "/".join(parts)
+
+    def _contents_path(
+        self, repository: RegisteredRepository, path: tuple[str, ...], *, subject: str = "file"
+    ) -> str:
+        """Build a contents route that names exactly the given repository path.
+
+        Gitea decodes percent escapes in the route. Sending a segment unencoded would let
+        ``%2Egitea`` reach ``.gitea`` after the connector approved another name.
+        """
+
+        if any(not self._path_part.fullmatch(part) or part in {".", ".."} for part in path):
+            raise GiteaError("GITEA_PATH_INVALID", f"repository {subject} path is invalid")
+        return self._path(
+            "repos",
+            repository.owner,
+            repository.name,
+            "contents",
+            *(quote(part, safe="") for part in path),
+        )
 
     def _request(
         self,
@@ -401,6 +537,16 @@ class GiteaClient:
                 request_options: dict[str, Any] = {}
                 if timeout_seconds is not None:
                     request_options["timeout"] = timeout_seconds
+                deadline = getattr(self._thread_limits, "deadline", None)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise GiteaError(
+                            "GITEA_TIME_BUDGET_EXCEEDED", "the time budget for Gitea is used up"
+                        )
+                    request_options["timeout"] = min(
+                        timeout_seconds or self.settings.timeout_seconds, remaining
+                    )
                 response = self._client.request(
                     method,
                     path,
@@ -409,7 +555,7 @@ class GiteaClient:
                     headers=headers,
                     **request_options,
                 )
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            except httpx.TransportError as exc:
                 if attempt + 1 < attempts:
                     time.sleep(0.1 * (attempt + 1))
                     continue
@@ -418,7 +564,7 @@ class GiteaClient:
                     "Gitea target is unavailable",
                     retryable=True,
                     safe_to_retry=method == "GET",
-                    recovery_hint="Retry the unchanged read after the bounded backoff.",
+                    recovery_hint=(_READ_RETRY_HINT if method == "GET" else _WRITE_UNANSWERED_HINT),
                 ) from exc
             if response.status_code in {429, 502, 503, 504} and attempt + 1 < attempts:
                 time.sleep(0.1 * (attempt + 1))
@@ -451,7 +597,7 @@ class GiteaClient:
                 for redirect_attempt in range(3):
                     try:
                         redirected_response = self._client.get(target.geturl(), headers=headers)
-                    except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                    except httpx.TransportError as exc:
                         if redirect_attempt < 2:
                             time.sleep(0.1 * (redirect_attempt + 1))
                             continue
@@ -460,7 +606,7 @@ class GiteaClient:
                             "Gitea target is unavailable",
                             retryable=True,
                             safe_to_retry=True,
-                            recovery_hint="Retry the unchanged read after the bounded backoff.",
+                            recovery_hint=_READ_RETRY_HINT,
                         ) from exc
                     if (
                         redirected_response.status_code in {429, 502, 503, 504}
@@ -513,7 +659,7 @@ class GiteaClient:
                 retryable=True,
                 safe_to_retry=method == "GET",
                 upstream_status=response.status_code,
-                recovery_hint="Retry the unchanged read after the bounded backoff.",
+                recovery_hint=_READ_RETRY_HINT if method == "GET" else _WRITE_UNANSWERED_HINT,
             )
         # Gitea also uses HTTP 405 for a valid state-changing endpoint whose
         # transition is temporarily blocked (for example a PR whose required
@@ -675,12 +821,13 @@ class GiteaClient:
         )
 
     def commits(
-        self, repository: RegisteredRepository, page: int, limit: int
+        self, repository: RegisteredRepository, page: int, limit: int, *, branch: str | None = None
     ) -> list[dict[str, Any]]:
+        """List commits of a branch, or of the default branch."""
         return self._as_list(
             self._request(
                 self._path("repos", repository.owner, repository.name, "commits"),
-                {"page": page, "limit": limit},
+                {"page": page, "limit": limit, **({"sha": branch} if branch else {})},
             )
         )
 
@@ -720,12 +867,13 @@ class GiteaClient:
         )
 
     def issues(
-        self, repository: RegisteredRepository, page: int, limit: int
+        self, repository: RegisteredRepository, page: int, limit: int, *, state: str = "all"
     ) -> list[dict[str, Any]]:
+        """List issues; without the type filter Gitea returns pull requests as well."""
         return self._as_list(
             self._request(
                 self._path("repos", repository.owner, repository.name, "issues"),
-                {"page": page, "limit": limit, "state": "all"},
+                {"page": page, "limit": limit, "state": state, "type": "issues"},
             )
         )
 
@@ -944,15 +1092,35 @@ class GiteaClient:
         )
 
     def pull_request_files(
-        self, repository: RegisteredRepository, index: int
+        self,
+        repository: RegisteredRepository,
+        index: int,
+        page: int = 1,
+        limit: int = GITEA_PAGE_SIZE,
     ) -> list[dict[str, Any]]:
         return self._as_list(
             self._request(
                 self._path(
                     "repos", repository.owner, repository.name, "pulls", str(index), "files"
                 ),
-                {"page": 1, "limit": 100},
+                {"page": page, "limit": limit},
             )
+        )
+
+    def combined_status(self, repository: RegisteredRepository, ref: str) -> dict[str, Any]:
+        """Combined commit status (``state`` plus the latest status per context) of ``ref``."""
+        return cast(
+            dict[str, Any],
+            self._request(
+                self._path(
+                    "repos",
+                    repository.owner,
+                    repository.name,
+                    "commits",
+                    quote(ref, safe=""),
+                    "status",
+                )
+            ),
         )
 
     def commit_statuses(
@@ -975,16 +1143,12 @@ class GiteaClient:
     def file(
         self, repository: RegisteredRepository, path: tuple[str, ...], ref: str | None = None
     ) -> dict[str, Any]:
-        if not path or any(
-            not self._path_part.fullmatch(part) or part in {".", ".."} for part in path
-        ):
+        if not path:
             raise GiteaError("GITEA_PATH_INVALID", "repository file path is invalid")
         params = {"ref": ref} if ref else None
         return cast(
             dict[str, Any],
-            self._request(
-                self._path("repos", repository.owner, repository.name, "contents", *path), params
-            ),
+            self._request(self._contents_path(repository, path), params),
         )
 
     def contents(
@@ -993,12 +1157,8 @@ class GiteaClient:
         path: tuple[str, ...] = (),
         ref: str | None = None,
     ) -> Any:
-        if any(not self._path_part.fullmatch(part) or part in {".", ".."} for part in path):
-            raise GiteaError("GITEA_PATH_INVALID", "repository directory path is invalid")
         params = {"ref": ref} if ref else None
-        return self._request(
-            self._path("repos", repository.owner, repository.name, "contents", *path), params
-        )
+        return self._request(self._contents_path(repository, path, subject="directory"), params)
 
     def git_tree(
         self,
@@ -1165,25 +1325,33 @@ class GiteaClient:
     def action_run_jobs(
         self, repository: RegisteredRepository, run_id: int
     ) -> list[dict[str, Any]]:
-        payload = self._request(
-            self._path(
-                "repos",
-                repository.owner,
-                repository.name,
-                "actions",
-                "runs",
-                str(run_id),
-                "jobs",
-            ),
-            {"page": 1, "limit": 100},
+        path = self._path(
+            "repos", repository.owner, repository.name, "actions", "runs", str(run_id), "jobs"
         )
-        if isinstance(payload, dict):
-            payload = payload.get("jobs")
-        return self._as_list(payload)
+
+        def load(page: int, limit: int) -> list[dict[str, Any]]:
+            payload = self._request(path, {"page": page, "limit": limit})
+            if isinstance(payload, dict):
+                payload = payload.get("jobs")
+            return self._as_list(payload)
+
+        jobs, truncated = read_all_pages(load)
+        if truncated:
+            raise GiteaError(
+                "GITEA_ACTION_JOBS_TRUNCATED", "workflow run has more jobs than the safe bound"
+            )
+        return jobs
 
     def action_job_logs(
-        self, repository: RegisteredRepository, job_id: int, *, max_bytes: int = 100_000
+        self,
+        repository: RegisteredRepository,
+        job_id: int,
+        *,
+        max_bytes: int = 100_000,
+        tail: bool = False,
     ) -> tuple[str, bool]:
+        """Read the start, or with ``tail`` the end, of one job log within a byte budget."""
+
         token = self._token_provider.get_token(self.settings.token_reference)
         headers = {"Authorization": f"token {token}", "Accept": "text/plain"}
         path = self._path(
@@ -1195,11 +1363,14 @@ class GiteaClient:
             str(job_id),
             "logs",
         )
-        response: httpx.Response | None = None
+        status = 0
         for attempt in range(3):
             try:
-                response = self._client.get(path, headers=headers)
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                with self._client.stream("GET", path, headers=headers) as response:
+                    status = response.status_code
+                    if status < 300:
+                        return self._read_log(response, max_bytes, tail=tail)
+            except httpx.TransportError as exc:
                 if attempt < 2:
                     time.sleep(0.1 * (attempt + 1))
                     continue
@@ -1209,17 +1380,17 @@ class GiteaClient:
                     retryable=True,
                     safe_to_retry=True,
                 ) from exc
-            if response.status_code in {429, 502, 503, 504} and attempt < 2:
+            if status in {429, 502, 503, 504} and attempt < 2:
                 time.sleep(0.1 * (attempt + 1))
                 continue
             break
-        if response is None:  # pragma: no cover - defensive invariant
-            raise GiteaError("GITEA_UNAVAILABLE", "Gitea target is unavailable")
-        if response.status_code == 404:
+        if status < 400:
+            raise GiteaError("GITEA_REDIRECT_DENIED", "Gitea log redirects are not followed")
+        if status == 404:
             raise GiteaError("GITEA_NOT_FOUND", "Gitea resource was not found")
-        if response.status_code in {401, 403}:
-            raise _access_denied(response.status_code, "GET", path)
-        if response.status_code == 429:
+        if status in {401, 403}:
+            raise _access_denied(status, "GET", path)
+        if status == 429:
             raise GiteaError(
                 "GITEA_RATE_LIMITED",
                 "Gitea temporarily rate limited the request",
@@ -1228,19 +1399,35 @@ class GiteaClient:
                 upstream_status=429,
                 recovery_hint="Retry the unchanged log read after backoff.",
             )
-        if response.status_code in {502, 503, 504}:
+        if status in {502, 503, 504}:
             raise GiteaError(
                 "GITEA_UPSTREAM_UNAVAILABLE",
                 "Gitea is temporarily unavailable",
                 retryable=True,
                 safe_to_retry=True,
-                upstream_status=response.status_code,
+                upstream_status=status,
                 recovery_hint="Retry the unchanged log read after the bounded backoff.",
             )
-        if response.status_code >= 400:
-            raise GiteaError("GITEA_REQUEST_FAILED", "Gitea returned an unsuccessful response")
-        truncated = len(response.content) > max_bytes
-        return response.content[:max_bytes].decode("utf-8", errors="replace"), truncated
+        raise GiteaError("GITEA_REQUEST_FAILED", "Gitea returned an unsuccessful response")
+
+    @staticmethod
+    def _read_log(response: httpx.Response, max_bytes: int, *, tail: bool) -> tuple[str, bool]:
+        """Keep at most ``max_bytes`` in memory while the log streams past."""
+
+        kept = bytearray()
+        received = 0
+        for chunk in response.iter_bytes():
+            received += len(chunk)
+            kept += chunk
+            if tail:
+                del kept[:-max_bytes]
+            if received > (_LOG_STREAM_LIMIT_BYTES if tail else max_bytes):
+                break
+        truncated = received > max_bytes
+        if tail and truncated:
+            # The first kept line is almost certainly cut in half.
+            del kept[: kept.find(b"\n") + 1]
+        return bytes(kept[:max_bytes]).decode("utf-8", errors="replace"), truncated
 
     def create_branch(
         self, repository: RegisteredRepository, branch: str, from_ref: str
@@ -1346,7 +1533,7 @@ class GiteaClient:
         return cast(
             dict[str, Any],
             self._request(
-                self._path("repos", repository.owner, repository.name, "contents", *path),
+                self._contents_path(repository, path),
                 method="POST",
                 json_body={
                     "branch": branch,
@@ -1369,7 +1556,7 @@ class GiteaClient:
         return cast(
             dict[str, Any],
             self._request(
-                self._path("repos", repository.owner, repository.name, "contents", *path),
+                self._contents_path(repository, path),
                 method="PUT",
                 json_body={
                     "branch": branch,
@@ -1392,7 +1579,7 @@ class GiteaClient:
         return cast(
             dict[str, Any],
             self._request(
-                self._path("repos", repository.owner, repository.name, "contents", *path),
+                self._contents_path(repository, path),
                 method="DELETE",
                 json_body={"branch": branch, "message": message, "sha": sha},
             ),
@@ -1490,3 +1677,45 @@ def latest_commit_status(
 
     matching = [item for item in statuses if item.get("context") == status_context]
     return max(matching, key=commit_status_order) if matching else None
+
+
+_OPTIONAL_DISCOVERY_ERRORS = {"GITEA_ACCESS_DENIED", "GITEA_NOT_FOUND", "GITEA_UNSUPPORTED"}
+
+
+def discover_repositories(
+    read_client: GiteaClient, identity_client: GiteaClient
+) -> list[dict[str, Any]]:
+    """Repositories visible to the read token plus the identity's own, deduplicated in order.
+
+    The connector and the worker both feed this into ``GiteaRepositoryRegistry.add_discovered``,
+    so they derive the same repository refs.
+    """
+    discovered: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    loaders = (
+        (read_client.accessible_private_repositories, False),
+        (identity_client.authenticated_user_repositories, True),
+    )
+    for loader, optional in loaders:
+        for page in range(1, 101):
+            try:
+                items = loader(page, 100)
+            except GiteaError as error:
+                if optional and error.code in _OPTIONAL_DISCOVERY_ERRORS:
+                    break
+                raise
+            for item in items:
+                full_name = str(item.get("full_name", "")).casefold()
+                if full_name and full_name not in seen:
+                    seen.add(full_name)
+                    discovered.append(item)
+                    if len(discovered) > 10_000:
+                        raise GiteaError(
+                            "GITEA_DISCOVERY_LIMIT",
+                            "repository discovery exceeded 10000 items",
+                        )
+            if not items:
+                break
+        else:
+            raise GiteaError("GITEA_DISCOVERY_LIMIT", "repository discovery exceeded 100 pages")
+    return discovered

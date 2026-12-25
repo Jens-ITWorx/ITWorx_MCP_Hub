@@ -1486,6 +1486,31 @@ class ROMbuilderConnectorTests(unittest.TestCase):
         finally:
             instance.client.close()
 
+    def test_only_status_gets_longer_read_timeout(self) -> None:
+        budgets = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            budgets.append(request.extensions["timeout"])
+            return httpx.Response(200, json={"status": "ready"})
+
+        client = ROMbuilderClient(
+            ROMbuilderSettings(
+                base_url="http://rombuilder.internal",
+                token_reference=TEST_TOKEN_REFERENCE,
+                allow_insecure_http=True,
+                status_read_seconds=40.0,
+            ),
+            ROMbuilderStaticTokenProvider(TEST_SERVICE_TOKEN),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            client.readiness_probe(str(CLIENT_ID))
+            client.playtest_status(str(CLIENT_ID))
+            self.assertEqual(budgets[0], {**budgets[1], "read": 40.0})
+            self.assertEqual(budgets[1]["read"], 20.0)
+        finally:
+            client.close()
+
     def test_readiness_requires_authenticated_rombuilder_status(self) -> None:
         instance, fixture = connector()
         try:

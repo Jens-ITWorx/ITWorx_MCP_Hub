@@ -29,7 +29,7 @@ export function RecentToolRuns({ navigate }: {
   }, []);
 
   return <section className="panel recent-tool-runs" aria-labelledby="recent-tool-runs-title">
-    <div className="panel-heading"><div><p className="eyebrow">Operator history</p><h3 id="recent-tool-runs-title">Recent Tool Runs</h3></div><span className="tag">Session metadata only</span></div>
+    <div className="panel-heading"><div><h3 id="recent-tool-runs-title">Recent Tool Runs</h3></div><span className="tag">Session metadata only</span></div>
     <p className="muted">Recent success and controlled-error records include scope and trace only. Arguments, results, errors and credentials are never retained here.</p>
     {runs.length === 0 ? <div className="empty-line"><span aria-hidden="true">○</span><span><strong>No recent tool runs</strong><small>Completed invocations in this browser session will appear here.</small></span></div> : <ol className="recent-run-list">
       {runs.map((run) => <li className="recent-run" key={`${run.traceId}:${run.at}`}>

@@ -1,0 +1,48 @@
+# Standalone integration stack. Never layer this file over production Compose.
+name: hub-native-test
+services:
+  native-router:
+    image: "${HUB_NATIVE_TEST_IMAGE:?An approved native router digest is required}"
+    pull_policy: never
+    entrypoint: ["/usr/local/bin/hub-plane", "--hub-test"]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1.0
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 64
+    stop_grace_period: 60s
+    networks: [fixture]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/hub-health", "hub-ready"]
+      timeout: 3s
+      interval: 30s
+      retries: 3
+    volumes:
+      - type: bind
+        source: "${HUB_NATIVE_FIXTURE:?Private synthetic fixture required}/inputs"
+        target: /run/hub
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HUB_NATIVE_FIXTURE:?Private synthetic fixture required}/secrets"
+        target: /run/secrets
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HUB_NATIVE_FIXTURE:?Private synthetic fixture required}/catalog"
+        target: /catalog
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HUB_NATIVE_FIXTURE:?Private synthetic fixture required}/pending-audit"
+        target: /pending-audit
+        bind: {create_host_path: false}
+    logging:
+      driver: json-file
+      options: {max-size: "8m", max-file: "1"}
+networks:
+  fixture:
+    internal: true

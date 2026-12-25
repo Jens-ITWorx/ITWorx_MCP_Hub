@@ -14,6 +14,7 @@ _SERVICE_MODULES = {
     "connector-projectbrain": "services.runtime.connector_projectbrain",
     "connector-appops": "services.runtime.connector_appops",
     "connector-stitch": "services.runtime.connector_stitch",
+    "connector-devrunbook": "services.runtime.connector_devrunbook",
     "database-migrate": "services.runtime.migrate",
 }
 

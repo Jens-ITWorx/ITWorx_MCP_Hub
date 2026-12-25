@@ -38,7 +38,7 @@
 | Excessive data exfiltration | huge log/file response | pagination, byte/row/time limits, redaction |
 | Secret leakage | token appears in logs/tool output | structured logging, secret scanners, redaction profiles |
 | Approval replay | old operation approval reused | plan hash, actor, target, expiry, single-use state |
-| Audit tampering | operator deletes incriminating event | append semantics, restricted DB role, export/retention |
+| Audit tampering | operator deletes incriminating event | database triggers refuse UPDATE and early DELETE from application code; the Hub's database role owns the tables and can bypass them, and rows carry no signature or hash chain, so only an off-host copy reveals tampering |
 | Supply-chain compromise | mutable `latest` image changes | exact tags/digests, SBOM, scans, update gate |
 | DoS | expensive repeated search/log calls | per-client rate limit, timeouts, concurrency caps |
 | Cross-project cache bleed | cached result returned to wrong project | project/environment/client in cache key |

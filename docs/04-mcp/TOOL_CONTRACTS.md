@@ -9,7 +9,7 @@
 Examples:
 
 ```text
-project.status.get
+unraid.host.status
 gitea.repository.list
 gitea.file.read
 knowledge.document.search

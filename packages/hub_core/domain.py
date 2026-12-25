@@ -265,6 +265,10 @@ class AuditEvent(DomainModel):
     error_code: str | None = Field(default=None, max_length=128)
     retention_until: datetime | None = None
     operation_id: UUID | None = None
+    repository_ref: str | None = Field(default=None, max_length=300)
+    branch: str | None = Field(default=None, max_length=300)
+    pull_request: int | None = Field(default=None, ge=1, le=2_147_483_647)
+    commit_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
 
 
 class KnowledgeSource(Timestamped):

@@ -14,6 +14,12 @@ class RouterError(Exception):
 
 
 AUTHENTICATION_REQUIRED = RouterError("AUTHENTICATION_REQUIRED", "Authentication is required.", 401)
+AUTHENTICATION_UNAVAILABLE = RouterError(
+    "AUTHENTICATION_UNAVAILABLE",
+    "The credential could not be checked right now; retry shortly.",
+    503,
+    True,
+)
 TOKEN_INVALID = RouterError("TOKEN_INVALID", "The supplied credential is invalid.", 401)
 ACCESS_DENIED = RouterError("ACCESS_DENIED", "Access to this endpoint is denied.", 403)
 RESOURCE_NOT_REGISTERED = RouterError(

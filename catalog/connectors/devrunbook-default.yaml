@@ -1,0 +1,34 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ConnectorTemplate",
+  "metadata": {
+    "name": "DevRunbook governed connector",
+    "slug": "devrunbook-default"
+  },
+  "spec": {
+    "connectorType": "devrunbook",
+    "image": "local-build://connector-devrunbook",
+    "transport": "streamable-http",
+    "credentialReferences": [
+      "docker-secret://devrunbook_hub_token"
+    ],
+    "allowedNetworkTargets": [
+      "service://devrunbook.example.com/api/mcp"
+    ],
+    "configuration": {
+      "readOnly": false,
+      "writeMode": "bounded-run-records",
+      "requestTimeoutSeconds": 60,
+      "maxResponseBytes": 1048576
+    },
+    "health": {
+      "path": "/health/ready",
+      "intervalSeconds": 30,
+      "failureThreshold": 3
+    },
+    "defaultRiskClasses": [
+      "R1",
+      "R2"
+    ]
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Devrunbook Workspace Standards Get",
+    "slug": "devrunbook-workspace-standards-get"
+  },
+  "spec": {
+    "canonicalName": "devrunbook.workspace.standards.get",
+    "version": "1.0.0",
+    "connectorType": "devrunbook",
+    "description": "Read the house rules that apply to every project in this workspace (commit identity, review flow, deployment route and the like), plus any open proposal. Confirmed standards are included in every generated prompt; a project standard wins where they differ.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 60000,
+      "maxOutputBytes": 1048576,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

@@ -8,6 +8,7 @@ import os
 import time
 from base64 import b64encode
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from typing import Any, Literal, NoReturn, Protocol, cast
 from uuid import UUID
@@ -73,11 +74,13 @@ class ContextForgeClient:
         transport: httpx.BaseTransport | None = None,
         environ: Mapping[str, str] | None = None,
     ) -> None:
+        self.batch_inventory_enabled = False
         self.settings = settings
         self._environ = environ if environ is not None else os.environ
         self._http = httpx.Client(
             base_url=str(settings.base_url).rstrip("/"),
             timeout=settings.timeout_seconds,
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=2),
             transport=transport,
         )
         self._capabilities: GatewayCapabilities | None = None
@@ -253,6 +256,9 @@ class ContextForgeClient:
         params: dict[str, str | int] = {"limit": limit, "include_pagination": "false"}
         if cursor:
             params["cursor"] = cursor
+        return self.gateway_snapshots(self._gateway_records(params))
+
+    def _gateway_records(self, params: dict[str, str | int]) -> tuple[Any, ...]:
         value = self._request("GET", "/gateways", params=params, retryable=True)
         entities = (
             value
@@ -265,24 +271,15 @@ class ContextForgeClient:
             raise ContextForgeError(
                 "gateway_invalid_response", "Gateway inventory response was invalid."
             )
+        return tuple(entities)
+
+    def gateway_snapshots(self, entities: Sequence[Any]) -> tuple[GatewaySnapshot, ...]:
+        """Project the same validated page used to ensure managed gateways."""
         return tuple(self._snapshot(item)[1] for item in entities if isinstance(item, dict))
 
     def gateway_inventory(self) -> tuple[Any, ...]:
         """Read the raw gateway records once, for a caller ensuring several in a row."""
-        value = self._request(
-            "GET",
-            "/gateways",
-            params={"limit": 100, "include_pagination": "false"},
-            retryable=True,
-        )
-        entities = (
-            value
-            if isinstance(value, list)
-            else value.get("gateways", [])
-            if isinstance(value, dict)
-            else []
-        )
-        return tuple(entities) if isinstance(entities, list) else ()
+        return self._gateway_records({"limit": 100, "include_pagination": "false"})
 
     def _find(self, slug: str, inventory: Sequence[Any] | None = None) -> GatewayHandle | None:
         for item in self.gateway_inventory() if inventory is None else inventory:
@@ -438,6 +435,50 @@ class ContextForgeClient:
     def delete_gateway(self, handle: GatewayHandle) -> None:
         self._request("DELETE", f"/gateways/{handle.external_id}")
 
+    def cycle_inventory(
+        self, ids: set[str]
+    ) -> dict[str, tuple[tuple[GatewayTool, ...], tuple[GatewayPrompt, ...]]]:
+        """One reconciliation only. Never reuse these rows after a refresh."""
+        if len(ids) < 2:
+            return {}
+        pages: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        for kind in ("tools", "prompts"):
+            rows = self._request(
+                "GET",
+                f"/{kind}",
+                params={"limit": 0, "include_pagination": "false"},
+                retryable=True,
+            )
+            # ContextForge returns a bare list for an unlimited page. Fall back
+            # to scoped reads for envelopes, ambiguous ownership or duplicate IDs.
+            if not isinstance(rows, list):
+                return {}
+            grouped: dict[str, list[dict[str, Any]]] = {key: [] for key in ids}
+            seen: set[str] = set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    return {}
+                owner = row.get("gatewayId")
+                key = row.get("id")
+                if (
+                    not isinstance(owner, str)
+                    or not owner
+                    or row.get("gateway_id", owner) != owner
+                    or not isinstance(key, str)
+                    or not key
+                    or key in seen
+                ):
+                    return {}
+                seen.add(key)
+                if owner in grouped:
+                    grouped[owner].append(row)
+            pages[kind] = grouped
+        return {
+            gid: (self._parse_tools(items), self._parse_prompts(pages["prompts"][gid]))
+            for gid, items in pages["tools"].items()
+            if items
+        }
+
     def list_gateway_tools(self, handle: GatewayHandle) -> tuple[GatewayTool, ...]:
         value = self._request(
             "GET",
@@ -449,6 +490,10 @@ class ContextForgeClient:
             },
             retryable=True,
         )
+        return self._parse_tools(value)
+
+    @staticmethod
+    def _parse_tools(value: Any) -> tuple[GatewayTool, ...]:
         entities = (
             value
             if isinstance(value, list)
@@ -544,6 +589,10 @@ class ContextForgeClient:
             },
             retryable=True,
         )
+        return self._parse_prompts(value)
+
+    @staticmethod
+    def _parse_prompts(value: Any) -> tuple[GatewayPrompt, ...]:
         entities = (
             value
             if isinstance(value, list)
@@ -882,6 +931,73 @@ class ContextForgeClient:
                 "gateway_invalid_response", "Virtual server response was invalid."
             )
         return self._server_handle(value)
+
+    def narrow_virtual_servers(
+        self,
+        external_ids: AbstractSet[str],
+        *,
+        keep_tool: Callable[[str, str, str], bool],
+        keep_prompt: Callable[[str, str], bool],
+    ) -> int:
+        """Withdraw what registered servers may no longer publish, and never add anything.
+
+        ``keep_tool`` gets the server, the gateway slug and the tool name; ``keep_prompt``
+        the server and the prompt name. An association whose name no gateway reports is
+        left alone: it cannot be judged, and guessing would take down a working route.
+        Returns the number of servers changed.
+        """
+        tools: dict[str, tuple[str, str]] = {}
+        prompts: dict[str, str] = {}
+        for item in self.gateway_inventory():
+            if not isinstance(item, dict):
+                continue
+            external_id, snapshot = self._snapshot(item)
+            handle = GatewayHandle(external_id=external_id, snapshot=snapshot)
+            for tool in self.list_gateway_tools(handle):
+                tools[tool.external_id] = (snapshot.slug, tool.name)
+            for prompt in self.list_gateway_prompts(handle):
+                prompts[prompt.external_id] = prompt.name
+        changed = 0
+        failure: ContextForgeError | None = None
+        for item in self.server_inventory():
+            if not isinstance(item, dict):
+                continue
+            server = self._server_handle(item)
+            if server.external_id not in external_ids:
+                continue
+            kept_tools = [
+                tool_id
+                for tool_id in server.associated_tool_ids
+                if tool_id not in tools or keep_tool(server.external_id, *tools[tool_id])
+            ]
+            kept_prompts = [
+                prompt_id
+                for prompt_id in server.associated_prompt_ids
+                if prompt_id not in prompts or keep_prompt(server.external_id, prompts[prompt_id])
+            ]
+            if len(kept_tools) == len(server.associated_tool_ids) and len(kept_prompts) == len(
+                server.associated_prompt_ids
+            ):
+                continue
+            try:
+                self._request(
+                    "PUT",
+                    f"/servers/{server.external_id}",
+                    json_body={
+                        "name": server.name,
+                        "description": "ITWorx managed project and environment scoped MCP server",
+                        "associated_tools": kept_tools,
+                        "associated_prompts": kept_prompts,
+                        "visibility": server.visibility,
+                    },
+                )
+                changed += 1
+            except ContextForgeError as exc:
+                # One refused server must not keep the removals of the others back.
+                failure = exc
+        if failure is not None:
+            raise failure
+        return changed
 
     def test_gateway(self, handle: GatewayHandle) -> GatewayTestResult:
         try:

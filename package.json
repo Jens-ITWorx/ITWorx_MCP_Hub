@@ -7,7 +7,10 @@
   "workspaces": ["apps/*", "packages/*"],
   "scripts": {
     "verify": "python scripts/verify.py",
-    "test": "python -m unittest discover -s tests -p test_*.py"
+    "test": "python -m unittest discover -s tests -p test_*.py",
+    "lint": "pnpm --filter @itworx-mcp-hub/web lint && python scripts/validate_pack.py && python scripts/check_boundaries.py",
+    "typecheck": "pnpm --filter @itworx-mcp-hub/web typecheck && python -m mypy --explicit-package-bases packages services/control_api services/dataplane_router services/docker_read_broker services/runtime connectors scripts/verify.py scripts/mcp_stdio_bridge.py",
+    "build": "pnpm --filter @itworx-mcp-hub/web test && pnpm --filter @itworx-mcp-hub/web build"
   },
   "engines": {
     "node": ">=24.18.1 <25"

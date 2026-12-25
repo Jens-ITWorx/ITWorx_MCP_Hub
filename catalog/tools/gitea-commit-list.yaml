@@ -108,6 +108,7 @@
         "generatedAt"
       ]
     },
+    "attribution": {"repository": "repositoryRef", "branch": "branch"},
     "limits": {
       "timeoutMs": 10000,
       "maxOutputBytes": 262144,

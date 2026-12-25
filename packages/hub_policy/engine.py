@@ -11,6 +11,9 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .attribution import WorkAttribution
+from .scope import PROTOCOL_CONNECTOR, CatalogScope
+
 
 class PolicyValidationError(ValueError):
     """A policy contains an unsupported or unsafe selector."""
@@ -64,9 +67,6 @@ _CONDITION_FIELDS = {
     "requireScope",
     "requireCapabilityPack",
     "requireConnectorBinding",
-    "requireInputValidation",
-    "requireOutputValidation",
-    "requireRedaction",
     "maxArgumentBytes",
     "allEqual",
     "requiredClaims",
@@ -74,6 +74,8 @@ _CONDITION_FIELDS = {
     "maxDefaultItems",
     "redactionProfile",
 }
+# Conditions that compare a call with what the catalog publishes for its project.
+_SCOPE_CONDITIONS = frozenset({"requireScope", "requireCapabilityPack", "requireConnectorBinding"})
 
 
 class InvocationContext(BaseModel):
@@ -86,6 +88,8 @@ class InvocationContext(BaseModel):
     environment: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")
     client_id: UUID | None = None
     principal: str = Field(min_length=1, max_length=256)
+    # Who vouches for ``principal``; a subject is only unique within its issuer.
+    principal_issuer: str | None = Field(default=None, max_length=512)
     principal_type: str = Field(default="machine", max_length=64)
     virtual_server: str | None = Field(default=None, max_length=128)
     capability: str | None = Field(default=None, max_length=256)
@@ -98,6 +102,11 @@ class InvocationContext(BaseModel):
     binding_present: bool = False
     client_enabled: bool = False
     arguments: Mapping[str, Any] = Field(default_factory=dict)
+    # Size and digest of the caller's own arguments, for a boundary that records
+    # only call metadata in ``arguments`` and must not keep their content.
+    argument_bytes: int | None = Field(default=None, ge=0)
+    arguments_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    attribution: WorkAttribution | None = None
     trace_id: str = Field(default_factory=lambda: uuid4().hex, pattern=r"^[A-Za-z0-9._:-]{1,128}$")
 
 
@@ -241,7 +250,28 @@ def _matches(rule: PolicyRule, context: InvocationContext) -> bool:
     return True
 
 
-def _conditions_match(rule: PolicyRule, context: InvocationContext) -> bool:
+def _argument_bytes(context: InvocationContext) -> int:
+    if context.argument_bytes is not None:
+        return context.argument_bytes
+    return len(str(dict(context.arguments)).encode())
+
+
+def _scope_condition(key: str, context: InvocationContext, scope: CatalogScope) -> bool:
+    if context.connector == PROTOCOL_CONNECTOR:
+        return True
+    project = scope.project(context.project, context.environment)
+    if project is None:
+        return False
+    if key == "requireScope":
+        return project.publishes(scope.names(context.tool))
+    if key == "requireCapabilityPack":
+        return project.pack_covers(context.tool, context.risk_class)
+    return project.binds(context.connector)
+
+
+def _conditions_match(
+    rule: PolicyRule, context: InvocationContext, scope: CatalogScope | None
+) -> bool:
     for key, expected in rule.conditions.items():
         if key not in _CONDITION_FIELDS:
             raise PolicyValidationError(f"unsupported policy condition: {key}")
@@ -249,7 +279,13 @@ def _conditions_match(rule: PolicyRule, context: InvocationContext) -> bool:
             return False
         if key == "requireBinding" and bool(expected) and not context.binding_present:
             return False
-        if key == "maxArgumentBytes" and len(str(dict(context.arguments)).encode()) > int(expected):
+        if (
+            key in _SCOPE_CONDITIONS
+            and bool(expected)
+            and (scope is None or not _scope_condition(key, context, scope))
+        ):
+            return False
+        if key == "maxArgumentBytes" and _argument_bytes(context) > int(expected):
             return False
         if key in {
             "allEqual",
@@ -265,7 +301,10 @@ def _conditions_match(rule: PolicyRule, context: InvocationContext) -> bool:
 class PolicyEngine:
     """Deterministic precedence: validation, global deny, explicit deny, allow, default deny."""
 
-    def __init__(self, policies: Iterable[PolicyRule]) -> None:
+    def __init__(
+        self, policies: Iterable[PolicyRule], *, scope: CatalogScope | None = None
+    ) -> None:
+        self.scope = scope
         self.policies = tuple(
             sorted(
                 (item for item in policies if item.enabled),
@@ -276,19 +315,12 @@ class PolicyEngine:
             unknown = set(policy.match) - _MATCH_FIELDS
             if unknown:
                 raise PolicyValidationError(f"unsupported policy match fields: {sorted(unknown)}")
-            if (
-                policy.decision
-                in {
-                    Decision.ALLOW,
-                    Decision.ALLOW_IF_CONDITIONS,
-                    Decision.ALLOW_WITH_APPROVAL,
-                    Decision.ALLOW_WITH_PREVIEW,
-                }
-                and policy.project is None
-                and policy.slug != "global-deny"
-            ):
-                # Workspace-wide allows must not expand a project scope implicitly.
-                continue
+            unsupported = set(policy.conditions) - _CONDITION_FIELDS
+            if unsupported:
+                raise PolicyValidationError(f"unsupported policy conditions: {sorted(unsupported)}")
+            if scope is None and any(bool(policy.conditions.get(key)) for key in _SCOPE_CONDITIONS):
+                # Refuse to start rather than carry a condition nobody can check.
+                raise PolicyValidationError(f"policy {policy.slug} needs the catalog scope")
 
     def evaluate(self, context: InvocationContext) -> DecisionTrace:
         steps: list[TraceStep] = []
@@ -336,7 +368,7 @@ class PolicyEngine:
                 Decision.ALLOW_WITH_PREVIEW,
             } or not _matches(rule, context):
                 continue
-            conditions = _conditions_match(rule, context)
+            conditions = _conditions_match(rule, context, self.scope)
             steps.append(
                 TraceStep(
                     phase="conditions",

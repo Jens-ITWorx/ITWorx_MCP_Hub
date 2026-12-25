@@ -124,11 +124,16 @@ class StructuredLogger:
         return record
 
 
+DEFAULT_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0)
+
+
 @dataclass
 class _Metric:
     kind: str
     value: float = 0.0
-    observations: list[float] = field(default_factory=list)
+    count: int = 0
+    # Per-bucket (non-cumulative) counts for DEFAULT_BUCKETS; memory stays fixed.
+    bucket_counts: list[int] = field(default_factory=lambda: [0] * len(DEFAULT_BUCKETS))
 
 
 class MetricsRegistry:
@@ -176,25 +181,35 @@ class MetricsRegistry:
 
     def observe(self, name: str, value: float, *, labels: Mapping[str, str] | None = None) -> None:
         metric = self._get(name, labels, "histogram")
-        metric.observations.append(max(0.0, value))
+        observed = max(0.0, value)
+        metric.value += observed
+        metric.count += 1
+        for index, bound in enumerate(DEFAULT_BUCKETS):
+            if observed <= bound:
+                metric.bucket_counts[index] += 1
+                break
 
     def render_prometheus(self) -> str:
         lines: list[str] = []
         for (name, labels), metric in sorted(self._metrics.items()):
-            label_text = ""
-            if labels:
-                parts = []
-                for key, value in labels:
-                    escaped = value.replace(chr(92), chr(92) * 2).replace(
-                        chr(34), chr(92) + chr(34)
-                    )
-                    parts.append(f'{key}="{escaped}"')
-                label_text = "{" + ",".join(parts) + "}"
+            parts = []
+            for key, value in labels:
+                escaped = value.replace(chr(92), chr(92) * 2).replace(chr(34), chr(92) + chr(34))
+                parts.append(f'{key}="{escaped}"')
+            label_text = "{" + ",".join(parts) + "}" if parts else ""
             if metric.kind == "histogram":
-                total = sum(metric.observations)
-                count = len(metric.observations)
+                cumulative = 0
+                for bound, bucket_count in zip(DEFAULT_BUCKETS, metric.bucket_counts, strict=True):
+                    cumulative += bucket_count
+                    bucket_labels = "{" + ",".join([*parts, f'le="{bound:g}"']) + "}"
+                    lines.append(f"{name}_bucket{bucket_labels} {cumulative}")
+                infinite_labels = "{" + ",".join([*parts, 'le="+Inf"']) + "}"
                 lines.extend(
-                    [f"{name}_count{label_text} {count}", f"{name}_sum{label_text} {total:g}"]
+                    [
+                        f"{name}_bucket{infinite_labels} {metric.count}",
+                        f"{name}_count{label_text} {metric.count}",
+                        f"{name}_sum{label_text} {metric.value:g}",
+                    ]
                 )
             else:
                 lines.append(f"{name}{label_text} {metric.value:g}")

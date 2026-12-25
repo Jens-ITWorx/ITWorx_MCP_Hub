@@ -17,7 +17,7 @@ test.describe("role-based authorization, driven end to end from the browser", ()
     // button is a usability affordance, not the authorization boundary.
     await loginAs(page, "hub-viewer");
     const cookies = await page.context().cookies();
-    const sessionCookie = cookies.find((cookie) => cookie.name.toLowerCase().includes("session"));
+    const sessionCookie = cookies.find((cookie) => cookie.name === "hub_session");
     if (!sessionCookie) throw new Error("expected a session cookie to be set after login");
     const sessionResponse = await request.get("/auth/session", { headers: { Cookie: `${sessionCookie.name}=${sessionCookie.value}` } });
     const { csrf_token: csrfToken } = await sessionResponse.json();
@@ -38,7 +38,7 @@ test.describe("role-based authorization, driven end to end from the browser", ()
     await expect(page.getByRole("link", { name: "Audit" })).toBeVisible();
     await page.goto("/audit");
     await expect(page.getByRole("alert")).toHaveCount(0);
-    await expect(page.getByText(/total · server paginated/)).toBeVisible();
+    await expect(page.getByText("in total", { exact: true })).toBeVisible();
   });
 
   test("a viewer cannot select the audit section of a project workspace", async ({ page }) => {

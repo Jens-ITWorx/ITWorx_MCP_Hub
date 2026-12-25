@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from packages.hub_clients import (
@@ -15,11 +16,13 @@ from packages.hub_clients import (
 
 
 class ClientService:
+    """In-memory lifecycle. ``actor`` is what the persistent service writes to its audit log."""
+
     def __init__(self, registry: ClientRegistry | None = None) -> None:
         self.registry = registry or ClientRegistry()
 
     def create(
-        self, *, name: str, project: str, environment: str, kind: ClientKind
+        self, *, name: str, project: str, environment: str, kind: ClientKind, actor: Any = None
     ) -> tuple[ClientRecord, BootstrapHandle, ClientConfig]:
         record = self.registry.create(
             name=name, project=project, environment=environment, kind=kind
@@ -47,5 +50,5 @@ class ClientService:
     def revoke(self, client_id: UUID) -> ClientRecord:
         return self.registry.revoke(client_id)
 
-    def bootstrap(self, client_id: UUID) -> BootstrapHandle:
+    def bootstrap(self, client_id: UUID, actor: Any = None) -> BootstrapHandle:
         return self.registry.issue_bootstrap(client_id)

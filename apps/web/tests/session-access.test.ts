@@ -11,7 +11,7 @@ describe("account and access guidance", () => {
     const html = renderToStaticMarkup(createElement(SessionMenu, { subject: "test-user", roles: [] }));
     expect(html).toContain("No management role");
     expect(html).not.toContain("<small>management</small>");
-    expect(html).toContain("<summary>Account and access</summary>");
+    expect(html).toContain("aria-label=\"Account and access: test-user\"");
     expect(html).toContain("Hub sign-out does not end the identity-provider session");
     expect(html).toContain("test-user");
   });

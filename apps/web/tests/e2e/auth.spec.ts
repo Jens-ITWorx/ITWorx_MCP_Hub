@@ -14,12 +14,12 @@ test.describe("authentication", () => {
   test("a real PKCE/BFF login lands on an authenticated dashboard with real data", async ({ page }) => {
     await loginAs(page, "hub-viewer");
     await expect(page).toHaveURL(/\/$/);
-    await expect(page.getByText("Authenticated", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
     await expect(page.getByRole("region", { name: "Operational overview" })).toBeVisible();
     // Assert a real bounded dashboard row without depending on catalog ordering.
     const snapshot = await (await page.request.get("/api/dashboard")).json();
     expect(snapshot.projects.length).toBeGreaterThan(0);
-    await expect(page.locator(`[href="/projects/${snapshot.projects[0].slug}"]`).first()).toContainText(snapshot.projects[0].name);
+    await expect(page.locator(`.weave-project[data-node="${snapshot.projects[0].slug}"]`)).toContainText(snapshot.projects[0].name);
   });
 
   test("an authenticated user can sign out and stale management data disappears", async ({ page }) => {

@@ -1,0 +1,42 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Devrunbook Playbook Get",
+    "slug": "devrunbook-playbook-get"
+  },
+  "spec": {
+    "canonicalName": "devrunbook.playbook.get",
+    "version": "1.0.0",
+    "connectorType": "devrunbook",
+    "description": "Read one playbook: its current version, inputs, workflow, guardrails, validation checks, report contract and published versions. Pass its inputs, mode and autonomy to preview_prompt.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "slug"
+      ],
+      "properties": {
+        "slug": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

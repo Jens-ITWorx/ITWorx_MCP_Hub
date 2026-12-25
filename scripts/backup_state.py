@@ -34,6 +34,7 @@ def main() -> int:
                 "sha256": verified.sha256,
                 "bytes": verified.bytes,
                 "entries": verified.entries,
+                "excluded": verified.excluded,
             },
             sort_keys=True,
         )

@@ -6,15 +6,25 @@ export type PrincipalKind = "management_user" | "machine_client";
 export interface SessionMetadata { subject: string; clientId: string | null; kind: PrincipalKind; roles: ManagementRole[]; expiresAt: string; }
 export interface SessionInfo { authenticated: boolean; csrf_token?: string; session?: SessionMetadata; }
 export interface ProjectStatus { slug: string; name: string; environment: string; health: Health; detail: string; }
+export interface ConnectorToolCounts { total: number; writing: number; highRisk: number; }
 export interface ConnectorStatus {
   id: string; name: string; project: string; state: Health; detail: string;
+  /** Catalog connector type and the tool counts routed through it (absent on older control APIs). */
+  connectorType?: string; tools?: ConnectorToolCounts;
   registrationState: "registered" | "invalid";
-  readiness: { state: Health; detail: string; observedAt: string | null; source: "not-probed" };
+  readiness: { state: Health; detail: string; observedAt: string | null; source: string };
 }
+/** One project using one connector, as the catalog declares it. */
+export interface ProjectConnectorLink { project: string; connector: string; environments: string[]; verification: string; }
 export interface DashboardSnapshot {
   generatedAt: string; staleAfterSeconds: number;
-  health: { hub: Health; gateway: Health; detail: string };
+  /** `hub` is the measured readiness of the policy router and worker; `detail` describes the gateway. */
+  health: { hub: Health; hubDetail?: string; gateway: Health; detail: string };
   projects: ProjectStatus[]; connectors: ConnectorStatus[];
+  /** Which project uses which connector (absent on older control APIs). */
+  bindings?: ProjectConnectorLink[];
+  /** Whole-catalog counts from the same documents as `connectors[].tools`. */
+  catalog?: { tools: number; readOnly: number; byRisk: Record<string, number> };
   denials: { count: number; window: string; latestTool?: string };
   drift: { count: number; projects: string[]; known: boolean; detail: string }; activeClients: number;
   backup: { state: Health; lastSuccessfulAt: string | null; detail: string; restoreVerified?: boolean; artifactCount?: number };
@@ -22,9 +32,11 @@ export interface DashboardSnapshot {
 }
 export interface ApiClient { session(): Promise<SessionInfo>; dashboard(): Promise<DashboardSnapshot>; }
 export type ResourceKind = "projects" | "servers" | "tools" | "connectors" | "clients" | "policies" | "audit";
-export interface PageQuery { filter: string; cursor?: string; limit: number; project?: string; environment?: string; }
+export interface PageQuery { filter: string; cursor?: string; limit: number; project?: string; environment?: string; /** Tools only: connector type. */ system?: string; }
 export interface PageInfo { nextCursor?: string; total: number; /** Audit only: the server-side row cap (latest 1000 events) was reached. */ capped?: boolean; }
 export interface ResourceRecord { id: string; name: string; status: Health; summary: string; project?: string; environment?: string; risk?: string; decision?: string; traceId?: string; canonicalName?: string; onboardingStage?: string;
+  /** Tools, connectors and audit rows: the connector type that owns the tool. */ connectorType?: string | null;
+  /** Clients only. */ clientKind?: string; lastSeenAt?: string | null;
   /** Audit rows only: ISO-8601 UTC event time, tool, raw outcome ("success", "denied", "error", …) and client display name. */
   occurredAt?: string; tool?: string | null; outcome?: string; client?: string | null; }
 export interface ResourcePage { kind: ResourceKind; generatedAt: string; rows: ResourceRecord[]; page: PageInfo; }
@@ -41,9 +53,9 @@ export interface ToolReadinessResult {
     connector: { reachable: boolean; status: string; detail: string };
   };
 }
-export interface ToolDefinition { canonicalName: string; description: string; readOnly: boolean; riskClass: string; inputSchema: { type?: string; required?: string[]; properties?: Record<string, { type?: string | string[]; title?: string; description?: string; default?: unknown; enum?: unknown[]; minimum?: number; maximum?: number; minLength?: number; maxLength?: number }> }; limits: { timeoutMs?: number; maxOutputBytes?: number; maxItems?: number }; }
+export interface ToolDefinition { canonicalName: string; connectorType?: string; description: string; readOnly: boolean; riskClass: string; inputSchema: { type?: string; required?: string[]; properties?: Record<string, { type?: string | string[]; title?: string; description?: string; default?: unknown; enum?: unknown[]; minimum?: number; maximum?: number; minLength?: number; maxLength?: number }> }; limits: { timeoutMs?: number; maxOutputBytes?: number; maxItems?: number }; }
 export interface ToolInvocationResult { ok: boolean; traceId: string; tool: string; content?: Array<{ type?: string; text?: string }>; structuredContent?: unknown; warnings?: string[]; error?: { code: string; message: string }; }
-export interface OperationsSummary { generatedAt: string; backup: DashboardSnapshot["backup"]; audit24h: { success: number; denied: number; error: number; rate_limited: number }; auditTruncated: boolean; trend: Array<{ hour: string; success: number; denied: number; error: number; rate_limited: number }>; alerts: Array<{ severity: "info" | "warning"; code: string; message: string }>; }
+export interface OperationsSummary { generatedAt: string; backup: DashboardSnapshot["backup"]; audit24h: { success: number; denied: number; error: number; rate_limited: number }; trend: Array<{ hour: string; success: number; denied: number; error: number; rate_limited: number }>; alerts: Array<{ severity: "info" | "warning"; code: string; message: string }>; }
 export interface OperationsCheck { generatedAt: string; healthy: boolean; connectors: Record<string, { reachable: boolean; status: string; detail: string; connectorRefs?: Array<{ id: string; name: string }>; connectorRefsTruncated?: boolean }>; }
 export interface CatalogPreview { valid: boolean; changes: string[]; errors: string[]; planHash?: string; scope?: "project"; }
 export interface ClientActionResult { accepted: boolean; message: string; }
@@ -78,7 +90,7 @@ export interface ProjectDetailInfo {
 export interface ConnectorDetailInfo {
   id: string; name: string; connectorType: string; description: string;
   registration: { state: "registered" | "invalid"; detail: string };
-  readiness: { reachable: boolean | null; status: string; detail: string; observedAt: string | null; source: "direct-probe" | "persisted" | "unavailable" };
+  readiness: { reachable: boolean | null; status: string; detail: string; observedAt: string | null; source: "direct-probe" | "persisted" | "unavailable"; stale?: boolean };
   bindings: Array<{ project: string; environment: string; verification: string }>;
   relatedTools: Array<{ canonicalName: string; name: string; summary: string; risk: string; readOnly: boolean }>;
 }
@@ -98,7 +110,7 @@ export interface ClientOnboardingStatus {
   verification: { checkedAt: string | null; checkedByManagement: boolean; verifiedByManagement: boolean; hubChecksPassed: boolean; detail: string };
 }
 export interface ManagementApiClient extends ApiClient {
-  resource(kind: ResourceKind, query: PageQuery): Promise<ResourcePage>;
+  resource(kind: ResourceKind, query: PageQuery, signal?: AbortSignal): Promise<ResourcePage>;
   projectDetail(slug: string): Promise<ProjectDetailInfo>;
   connectorDetail(slug: string, scope?: { project: string; environment: string }): Promise<ConnectorDetailInfo>;
   simulatePolicy(input: { project: string; environment: string; tool: string; clientId?: string; capability?: string; scopes?: string[]; bindingPresent?: boolean; clientEnabled?: boolean }): Promise<PolicySimulation>;

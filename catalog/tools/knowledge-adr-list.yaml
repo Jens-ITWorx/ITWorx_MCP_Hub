@@ -17,16 +17,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "status": {
-          "enum": [
-            "accepted",
-            "proposed",
-            "deprecated",
-            "superseded",
-            "all"
-          ],
-          "default": "all"
-        },
         "limit": {
           "type": "integer",
           "minimum": 1,

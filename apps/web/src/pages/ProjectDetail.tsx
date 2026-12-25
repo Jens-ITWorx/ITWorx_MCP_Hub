@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ManagementApiClient, ProjectDetailInfo, ResourceKind, ResourceRecord } from "../contracts";
 import { ApiError, safeApiMessage } from "../api";
-import { Breadcrumbs } from "../components/Breadcrumbs";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { LoadingPanel } from "../components/LoadingPanel";
 import { MetricCard } from "../components/MetricCard";
+import { RecordWeave } from "../components/RecordWeave";
 import { basePath } from "../routing";
 import { useCan } from "../rbac-context";
 import "../styles/details.css";
@@ -21,12 +21,20 @@ export interface DetailCardItem {
   action?: { label: string; onSelect: () => void };
 }
 
+/** The word carries the state; the tone only supports it. */
+function statusTone(status: string): "good" | "warn" | "bad" | undefined {
+  if (/^(healthy|verified|production)$/i.test(status)) return "good";
+  if (/^(degraded|unverified|pending|R2)$/i.test(status)) return "warn";
+  if (/^(unavailable|invalid|revoked|R3)$/i.test(status)) return "bad";
+  return undefined;
+}
+
 export function DetailCards({ label, cards }: { label: string; cards: DetailCardItem[] }) {
   return <div className="detail-card-grid" aria-label={label}>
     {cards.map((card) => <article className="detail-card" key={card.id}>
       <div className="detail-card-heading">
         <h3>{card.title}</h3>
-        {card.status && <span className="detail-card-status">{card.status}</span>}
+        {card.status && <span className="detail-card-status" data-tone={statusTone(card.status)}>{card.status}</span>}
       </div>
       {card.summary && <p className="detail-card-summary">{card.summary}</p>}
       <dl className="detail-card-fields">{card.fields.map((field) => <div className="detail-card-field" key={`${card.id}-${field.label}`}>
@@ -121,7 +129,7 @@ export function ProjectDetail({ path, navigate, api }: { path: string; navigate:
     return () => { active = false; };
   }, [api, tab, slug, scopedRevision]);
 
-  if (state === "notFound") return <div className="resource-stack"><Breadcrumbs path={path} navigate={navigate}/><section className="panel resource-page"><div className="notice notice-danger" role="alert">Project <strong>{slug}</strong> is not registered.</div></section></div>;
+  if (state === "notFound") return <div className="resource-stack"><section className="panel resource-page"><div className="notice notice-danger" role="alert">Project <strong>{slug}</strong> is not registered.</div><p className="state-next"><a href="/projects" onClick={(event) => { event.preventDefault(); navigate("/projects"); }}>Browse registered projects</a></p></section></div>;
   if (state === "error") return <ErrorPanel message={error} retry={() => void load()}/>;
   if (!detail) return <LoadingPanel />;
 
@@ -172,9 +180,8 @@ export function ProjectDetail({ path, navigate, api }: { path: string; navigate:
   }));
 
   return <div className="resource-stack">
-    <Breadcrumbs path={path} navigate={navigate} current={detail.name}/>
     <section className="panel resource-page">
-      <p className="eyebrow">Project workspace</p><h2>{detail.name}</h2>
+      <h2>{detail.name}</h2>
       <p className="muted">{detail.description || "Scoped inspection for this project. Reads are bounded by project and environment context."}</p>
       <label className="detail-mobile-section"><span>Project section</span>
         <select value={tab} onChange={(event) => navigate(`/projects/${encodeURIComponent(slug)}?tab=${encodeURIComponent(event.target.value)}`)}>
@@ -186,11 +193,11 @@ export function ProjectDetail({ path, navigate, api }: { path: string; navigate:
           href={`/projects/${encodeURIComponent(slug)}?tab=${encodeURIComponent(item)}`}
           onClick={(event) => { event.preventDefault(); navigate(`/projects/${encodeURIComponent(slug)}?tab=${encodeURIComponent(item)}`); }}>{item}</a>)}
       </nav>
-      {tab === "Summary" && <div className="detail-grid">
+      {tab === "Summary" && <><RecordWeave node={{ kind: "project", id: slug }} navigate={navigate} /><div className="detail-grid">
         <MetricCard label="Environments" value={`${detail.environments.length}`} detail={detail.environments.map((item) => item.name).join(", ") || "None registered"} status={detail.environments.length ? "healthy" : "unknown"}/>
         <MetricCard label="Clients" value={`${detail.activeClientCount} / ${detail.clientCount}`} detail="Active of total registered clients"/>
         <MetricCard label="MCP servers" value={`${detail.virtualServerCount}`} detail="Cataloged project server routes"/>
-      </div>}
+      </div></>}
       {tab === "Environments" && (detail.environments.length === 0
         ? <div className="empty-line"><span aria-hidden="true">○</span><span>No environments registered for this project.</span></div>
         : <DetailCards label="Project environments" cards={detail.environments.map((item) => ({ id: item.name, title: item.name, status: item.classification ?? "unclassified", fields: [{ label: "Classification", value: item.classification ?? "Unclassified" }] }))} />)}

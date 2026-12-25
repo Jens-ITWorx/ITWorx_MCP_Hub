@@ -21,14 +21,16 @@ from typing import Any
 
 import httpx
 
-from .gitea import GiteaClient as BaseGiteaClient
 from .gitea import (
+    GITEA_PAGE_SIZE,
     GiteaError,
     GiteaSettings,
     RegisteredRepository,
     TokenProvider,
     commit_status_order,
+    read_all_pages,
 )
+from .gitea import GiteaClient as BaseGiteaClient
 
 GITEA_REQUEST_TIMEOUT_SECONDS = 60.0
 
@@ -135,14 +137,14 @@ class GiteaClient(BaseGiteaClient):
         seen: set[tuple[int, int]] = set()
         expected_count: int | None = None
         deadline = time.monotonic() + 20
-        for page in range(1, 11):
+        for page in range(1, 1000 // GITEA_PAGE_SIZE + 2):
             if time.monotonic() >= deadline:
                 raise GiteaError(
                     "GITEA_ACTION_RUNS_TRUNCATED", "exact Actions read exceeded its bound"
                 )
             payload = self._request(
                 self._path("repos", repository.owner, repository.name, "actions", "runs"),
-                {"head_sha": head_sha, "page": page, "limit": 100},
+                {"head_sha": head_sha, "page": page, "limit": GITEA_PAGE_SIZE},
                 timeout_seconds=min(10.0, max(0.1, deadline - time.monotonic())),
                 max_attempts=1,
             )
@@ -187,7 +189,7 @@ class GiteaClient(BaseGiteaClient):
                     raise GiteaError("GITEA_ACTION_RUNS_INVALID", "excess exact Actions runs")
                 complete = len(output) == expected_count
             else:
-                complete = len(runs) < 100
+                complete = len(runs) < GITEA_PAGE_SIZE
             if complete:
                 if time.monotonic() >= deadline:
                     raise GiteaError(
@@ -259,8 +261,11 @@ class GiteaClient(BaseGiteaClient):
             offset = (page - 1) * limit
             return native_runs[offset : offset + limit]
 
-        statuses = self.commit_statuses(repository, head_sha, 1, 100)
-        if not statuses:
+        # A page left unread could hold the failure of a context this evidence vouches for.
+        statuses, truncated = read_all_pages(
+            lambda number, size: self.commit_statuses(repository, head_sha, number, size)
+        )
+        if not statuses or truncated:
             return []
         latest_by_context: dict[str, dict[str, Any]] = {}
         for item in statuses:

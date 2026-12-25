@@ -1,0 +1,92 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "Project",
+  "metadata": {
+    "name": "Example project",
+    "slug": "example-project",
+    "labels": {
+      "managed-by": "catalog",
+      "owner": "example"
+    }
+  },
+  "spec": {
+    "description": "Example project. Copy this file, change the names and bind only the connectors you use.",
+    "workspace": "itworx",
+    "visibility": "private",
+    "repository": {
+      "provider": "gitea",
+      "owner": "example",
+      "name": "example-project",
+      "verification": "external-input-required",
+      "exposeMetadata": "authorized-only"
+    },
+    "documentation": {
+      "roots": [
+        {
+          "uri": "discovery://repository/example-project",
+          "include": [
+            "README*",
+            "docs/**"
+          ],
+          "verification": "external-input-required"
+        }
+      ],
+      "indexSecrets": false,
+      "maxDocumentBytes": 1048576
+    },
+    "environments": {
+      "prod": {
+        "classification": "production",
+        "applicationUrl": null
+      }
+    },
+    "capabilityPacks": [
+      "project-reader"
+    ],
+    "connectorBindings": [
+      {
+        "ref": "knowledge-default",
+        "environments": [
+          "prod"
+        ],
+        "verification": "external-input-required"
+      },
+      {
+        "ref": "gitea-default",
+        "environments": [
+          "prod"
+        ],
+        "verification": "external-input-required"
+      }
+    ],
+    "virtualServers": [
+      {
+        "slug": "example-project-prod-readonly",
+        "environment": "prod",
+        "endpointAlias": "/mcp/example-project/prod",
+        "protocolRevisions": [
+          "2026-07-28",
+          "2025-11-25"
+        ],
+        "toolAllowPatterns": [
+          "knowledge.*",
+          "gitea.repository.get",
+          "gitea.branch.list",
+          "gitea.commit.list",
+          "gitea.release.list",
+          "gitea.issue.list",
+          "gitea.code.search",
+          "gitea.file.read"
+        ],
+        "resourceAllowPatterns": [
+          "itworx-project://example-project/*",
+          "itworx-docs://example-project/*"
+        ],
+        "defaultDecision": "deny"
+      }
+    ],
+    "privacy": {
+      "exposeRepositoryMetadata": true
+    }
+  }
+}

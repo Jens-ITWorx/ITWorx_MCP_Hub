@@ -40,24 +40,28 @@ export function onUnauthorized(listener: UnauthorizedListener): () => void {
   unauthorizedListeners.add(listener);
   return () => { unauthorizedListeners.delete(listener); };
 }
+function sessionGone(): ApiError {
+  unauthorizedListeners.forEach((listener) => { try { listener(); } catch { /* listeners must not mask the API error */ } });
+  return new ApiError(401);
+}
 async function failure(response: Response): Promise<ApiError> {
-  if (response.status === 401) unauthorizedListeners.forEach((listener) => { try { listener(); } catch { /* listeners must not mask the API error */ } });
+  if (response.status === 401) return sessionGone();
   let detail: string | undefined;
-  if (response.status >= 400 && response.status < 500 && response.status !== 401 && response.status !== 403) {
+  if (response.status >= 400 && response.status < 500 && response.status !== 403) {
     try { detail = errorDetail(await response.json()); } catch { detail = undefined; }
   }
   return new ApiError(response.status, detail);
 }
-async function postJson<T>(path: string, body: unknown, csrfToken: string | null): Promise<T> { if (!csrfToken) throw new ApiError(403); const response = await fetch(path, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", "Content-Type": "application/json", "X-CSRF-Token": csrfToken }, body: JSON.stringify(body) }); if (!response.ok) throw await failure(response); return (await response.json()) as T; }
-async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" } });
+async function postJson<T>(path: string, body: unknown, csrfToken: string | null): Promise<T> { if (!csrfToken) throw sessionGone(); const response = await fetch(path, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", "Content-Type": "application/json", "X-CSRF-Token": csrfToken }, body: JSON.stringify(body) }); if (!response.ok) throw await failure(response); return (await response.json()) as T; }
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" }, ...(signal ? { signal } : {}) });
   if (!response.ok) throw await failure(response);
   return (await response.json()) as T;
 }
 export async function logoutSession(): Promise<void> {
   const session = await getJson<{ csrf_token?: string }>("/auth/session");
   const csrfToken = session.csrf_token;
-  if (!csrfToken) throw new ApiError(403);
+  if (!csrfToken) throw sessionGone();
   const response = await fetch("/auth/logout", {
     method: "POST",
     credentials: "same-origin",
@@ -65,10 +69,13 @@ export async function logoutSession(): Promise<void> {
   });
   if (!response.ok) throw await failure(response);
 }
-export function createApiClient(): ManagementApiClient { let csrfToken: string | null = null; return {
+export function createApiClient(): ManagementApiClient {
+  let csrfToken: string | null = null;
+  let dashboardRequest: Promise<DashboardSnapshot> | undefined;
+  return {
   session: async () => { const raw = await getJson<{ authenticated: boolean; csrf_token?: string; session?: { subject: string; client_id: string | null; kind: string; roles: string[]; expires_at: string } }>("/auth/session"); csrfToken = raw.csrf_token ?? null; return { authenticated: raw.authenticated, csrf_token: raw.csrf_token, session: raw.session ? { subject: raw.session.subject, clientId: raw.session.client_id, kind: raw.session.kind as "management_user" | "machine_client", roles: raw.session.roles as ManagementRole[], expiresAt: raw.session.expires_at } : undefined }; },
-  dashboard: () => getJson<DashboardSnapshot>("/api/dashboard"),
-  resource: (kind: ResourceKind, query: PageQuery) => { const params = new URLSearchParams({ q: query.filter, limit: String(query.limit) }); if (query.cursor) params.set("cursor", query.cursor); if (query.project) params.set("project", query.project); if (query.environment) params.set("environment", query.environment); return getJson<ResourcePage>(`/api/${kind}?${params.toString()}`); },
+  dashboard: () => dashboardRequest ??= getJson<DashboardSnapshot>("/api/dashboard").finally(() => { dashboardRequest = undefined; }),
+  resource: (kind: ResourceKind, query: PageQuery, signal?: AbortSignal) => { const params = new URLSearchParams({ q: query.filter, limit: String(query.limit) }); if (query.cursor) params.set("cursor", query.cursor); if (query.project) params.set("project", query.project); if (query.environment) params.set("environment", query.environment); if (query.system) params.set("system", query.system); return getJson<ResourcePage>(`/api/${kind}?${params.toString()}`, signal); },
   projectDetail: (slug) => getJson<ProjectDetailInfo>(`/api/projects/${encodeURIComponent(slug)}`),
   connectorDetail: (slug, scope) => { const params = new URLSearchParams(); if (scope) { params.set("project", scope.project); params.set("environment", scope.environment); } const value = params.toString(); const query = value ? `?${value}` : ""; return getJson<ConnectorDetailInfo>(`/api/connectors/${encodeURIComponent(slug)}${query}`); },
   simulatePolicy: (input) => postJson<PolicySimulation>("/api/policies/simulate", input, csrfToken),

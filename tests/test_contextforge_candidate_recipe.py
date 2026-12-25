@@ -675,10 +675,23 @@ def test_frozen_base_evidence_matches_candidate_pins_and_repository_inputs() -> 
     assert dnspython["buildToolsLockUnchanged"] is True
     assert dnspython["frozenOsBasesUnchanged"] is True
     assert dnspython["deployed"] is False
+    runtime = json.loads(
+        (ROOT / "evidence/WP-400/CF_SINGLE_RUNTIME_INPUT_DELTA_20261220.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert runtime["previousBuilderSha256"] == public_runtime["candidateInputsSha256"][builder]
+    for path, digest in runtime["candidateInputsSha256"].items():
+        assert _hash((ROOT / path).read_bytes()) == digest
     for name, historical_hash in evidence["hubInputsSha256"].items():
+        if name == "infrastructure/compose/docker-compose.autodeploy.yml":
+            # The deploy overlay moved to project-owned HUB_* build metadata on
+            # 2026-12-09. No ContextForge build step reads it, so the frozen
+            # receipt keeps only its historical hash.
+            continue
         expected = security["candidateInputsSha256"].get(name, historical_hash)
         if name == builder:
-            expected = public_runtime["candidateInputsSha256"][name]
+            expected = runtime["candidateInputsSha256"][name]
         if name == recipe_path:
             expected = frontend["candidateInputsSha256"][name]
         expected = certifi["candidateInputsSha256"].get(name, expected)

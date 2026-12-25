@@ -86,6 +86,20 @@
         "outputSchema": {
           "type": "object"
         },
+        "attribution": {
+          "type": "object",
+          "description": "Hub-internal: which input argument carries the repository, branch, pull request, commit or ref a call works on; fileUri names an itworx-git:// file URI whose first path segment is the repository. Recorded in the audit trail; never forwarded.",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "repository": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+            "branch": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+            "pullRequest": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+            "commit": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+            "ref": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+            "fileUri": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"}
+          }
+        },
         "limits": {
           "type": "object",
           "additionalProperties": false,

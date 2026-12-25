@@ -34,9 +34,7 @@
     ],
     "allowedToolPatterns": [
       "knowledge.*",
-      "gitea.*",
-      "project.status.*",
-      "observability.health.*"
+      "gitea.*"
     ],
     "messages": [
       {

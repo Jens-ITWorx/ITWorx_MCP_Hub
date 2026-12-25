@@ -15,7 +15,7 @@ import subprocess
 import tarfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -55,17 +55,26 @@ def _is_secret_path(relative: Path) -> bool:
     )
 
 
+def _archive_members(root: Path, start: Path) -> tuple[list[Path], list[str]]:
+    """Everything below ``start`` that may be archived, and the secret paths left out."""
+    members, excluded = [start], []
+    if start.is_dir():
+        for item in sorted(start.iterdir()):
+            relative = item.relative_to(root)
+            if _is_secret_path(relative):
+                excluded.append(relative.as_posix())
+                continue
+            if item.is_symlink():
+                raise BackupError("symlink backup inputs are not allowed")
+            nested, skipped = _archive_members(root, item)
+            members += nested
+            excluded += skipped
+    return members, excluded
+
+
 @dataclass(frozen=True)
 class BackupPolicy:
-    retention_days: int = 30
-    max_artifacts: int = 14
     encryption_required_before_export: bool = True
-
-    def __post_init__(self) -> None:
-        if not 1 <= self.retention_days <= 3650:
-            raise ValueError("retention_days must be between 1 and 3650")
-        if not 1 <= self.max_artifacts <= 1000:
-            raise ValueError("max_artifacts must be between 1 and 1000")
 
 
 @dataclass(frozen=True)
@@ -76,6 +85,8 @@ class BackupArtifact:
     bytes: int
     entries: tuple[str, ...]
     created_at: str
+    # Secret-bearing paths found below the entries and left out of the archive.
+    excluded: tuple[str, ...] = ()
 
 
 class BackupManager:
@@ -98,23 +109,30 @@ class BackupManager:
         archive = self.backup_root / f"{name}.tar.gz"
         manifest_path = self.backup_root / f"{name}.manifest.json"
         entries: list[str] = []
+        members: dict[str, Path] = {}
+        excluded: list[str] = []
+        # Check every input before the archive exists, so a refusal leaves none behind.
+        for raw in include:
+            named = root / raw
+            if named.is_symlink():
+                raise BackupError("symlink backup inputs are not allowed")
+            candidate = named.resolve()
+            relative = _safe_relative(root, candidate)
+            if _is_secret_path(relative):
+                raise BackupError(
+                    f"secret-bearing path is not eligible for ordinary backup: {relative}"
+                )
+            if not candidate.exists():
+                raise BackupError(f"backup input does not exist: {relative}")
+            found, skipped = _archive_members(root, candidate)
+            members.update({item.relative_to(root).as_posix(): item for item in found})
+            excluded += skipped
+            entries.append(relative.as_posix())
         with tarfile.open(archive, "w:gz") as bundle:
-            for raw in include:
-                candidate = (root / raw).resolve() if not raw.is_absolute() else raw.resolve()
-                relative = _safe_relative(root, candidate)
-                if _is_secret_path(relative):
-                    raise BackupError(
-                        f"secret-bearing path is not eligible for ordinary backup: {relative}"
-                    )
-                if not candidate.exists():
-                    raise BackupError(f"backup input does not exist: {relative}")
-                if candidate.is_symlink() or (
-                    candidate.is_dir() and any(item.is_symlink() for item in candidate.rglob("*"))
-                ):
-                    raise BackupError("symlink backup inputs are not allowed")
-                bundle.add(candidate, arcname=relative.as_posix(), recursive=True)
-                entries.append(relative.as_posix())
+            for arcname, item in members.items():
+                bundle.add(item, arcname=arcname, recursive=False)
         entries = sorted(set(entries))
+        excluded = sorted(set(excluded))
         created_at = datetime.now(UTC).isoformat()
         digest = _sha256(archive)
         manifest = {
@@ -124,14 +142,11 @@ class BackupManager:
             "bytes": archive.stat().st_size,
             "createdAt": created_at,
             "entries": entries,
+            "excluded": excluded,
             "metadata": sanitize_fields(dict(metadata or {})),
             "encryption": "required-before-export"
             if self.policy.encryption_required_before_export
             else "not-required",
-            "retention": {
-                "days": self.policy.retention_days,
-                "maxArtifacts": self.policy.max_artifacts,
-            },
         }
         manifest_path.write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -140,7 +155,13 @@ class BackupManager:
             f"{digest}  {archive.name}\n", encoding="utf-8"
         )
         return BackupArtifact(
-            archive, manifest_path, digest, archive.stat().st_size, tuple(entries), created_at
+            archive,
+            manifest_path,
+            digest,
+            archive.stat().st_size,
+            tuple(entries),
+            created_at,
+            tuple(excluded),
         )
 
     def verify(self, artifact: BackupArtifact | Path) -> BackupArtifact:
@@ -156,7 +177,13 @@ class BackupManager:
         if any(Path(item).is_absolute() or ".." in Path(item).parts for item in entries):
             raise BackupError("backup manifest contains an unsafe entry")
         return BackupArtifact(
-            archive, manifest_path, digest, archive.stat().st_size, entries, str(raw["createdAt"])
+            archive,
+            manifest_path,
+            digest,
+            archive.stat().st_size,
+            entries,
+            str(raw["createdAt"]),
+            tuple(str(item) for item in raw.get("excluded", [])),
         )
 
     def restore_clean(self, artifact: BackupArtifact | Path, target_root: Path) -> BackupArtifact:
@@ -190,28 +217,6 @@ class BackupManager:
                 with destination.open("wb") as output:
                     shutil.copyfileobj(source, output)
         return verified
-
-    def prune(self, *, now: datetime | None = None) -> list[Path]:
-        current = now or datetime.now(UTC)
-        manifests = sorted(
-            self.backup_root.glob("*.manifest.json"),
-            key=lambda item: item.stat().st_mtime,
-            reverse=True,
-        )
-        removed: list[Path] = []
-        for index, manifest in enumerate(manifests):
-            too_old = datetime.fromtimestamp(manifest.stat().st_mtime, UTC) < current - timedelta(
-                days=self.policy.retention_days
-            )
-            if index >= self.policy.max_artifacts or too_old:
-                archive = manifest.with_name(
-                    manifest.name.removesuffix(".manifest.json") + ".tar.gz"
-                )
-                for path in (manifest, archive, archive.with_suffix(archive.suffix + ".sha256")):
-                    if path.exists():
-                        path.unlink()
-                        removed.append(path)
-        return removed
 
 
 def build_pg_dump_command(

@@ -75,37 +75,17 @@ class ProductionRuntimeContractTests(unittest.TestCase):
             "https://mcp.example.com/mcp/server-ops/prod",
         )
 
-    def test_openchamber_profile_advertises_its_exact_resource(self) -> None:
-        from services.runtime.web import build_app
+    def test_tool_attribution_map_uses_exposed_names(self) -> None:
+        from services.runtime.dataplane import _tool_attribution
 
-        with tempfile.TemporaryDirectory() as directory:
-            Path(directory, "index.html").write_text("<!doctype html>", encoding="utf-8")
-            with patch.dict(os.environ, {"HUB_WEB_ROOT": directory}):
-                response = TestClient(build_app()).get(
-                    "/.well-known/oauth-protected-resource/mcp/openchamber-agent/prod"
-                )
+        attribution = _tool_attribution(ROOT / "catalog")
 
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(attribution["gitea.branch.create"].repository, "repositoryRef")
         self.assertEqual(
-            response.json()["resource"],
-            "https://mcp.example.com/mcp/openchamber-agent/prod",
+            attribution["itworx-gitea-gitea-branch-create"].repository, "repositoryRef"
         )
-
-    def test_openchamber_analysis_profile_advertises_its_exact_resource(self) -> None:
-        from services.runtime.web import build_app
-
-        with tempfile.TemporaryDirectory() as directory:
-            Path(directory, "index.html").write_text("<!doctype html>", encoding="utf-8")
-            with patch.dict(os.environ, {"HUB_WEB_ROOT": directory}):
-                response = TestClient(build_app()).get(
-                    "/.well-known/oauth-protected-resource/mcp/openchamber-analysis/prod"
-                )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            response.json()["resource"],
-            "https://mcp.example.com/mcp/openchamber-analysis/prod",
-        )
+        self.assertEqual(attribution["gitea.pullrequest.create"].branch, "head")
+        self.assertNotIn("gitea.capabilities.get", attribution)
 
     def test_dataplane_maps_contextforge_names_to_canonical_policy_tools(self) -> None:
         from services.runtime.dataplane import _tool_governance_metadata
@@ -303,6 +283,7 @@ class ProductionRuntimeContractTests(unittest.TestCase):
             "connector-projectbrain": "services.runtime.connector_projectbrain",
             "connector-appops": "services.runtime.connector_appops",
             "connector-stitch": "services.runtime.connector_stitch",
+            "connector-devrunbook": "services.runtime.connector_devrunbook",
             "database-migrate": "services.runtime.migrate",
         }
         self.assertEqual({name: service_module(name) for name in expected}, expected)
@@ -327,18 +308,24 @@ class ProductionRuntimeContractTests(unittest.TestCase):
             egress_users,
             {
                 "control-api",
+                "worker",
                 "dataplane-router",
                 "connector-gitea",
                 "connector-mobilityops",
                 "connector-projectbrain",
                 "connector-appops",
                 "connector-stitch",
+                "connector-devrunbook",
                 "connector-ingestion",
                 "ingestion-clamd",
             },
         )
-        for name in egress_users - {"dataplane-router"}:
+        for name in egress_users - {"dataplane-router", "control-api"}:
             self.assertNotIn("ports", compose["services"][name])
+        self.assertEqual(
+            compose["services"]["control-api"]["ports"],
+            ["127.0.0.1:${HUB_ANALYTICS_PORT:-18444}:8081"],
+        )
         self.assertEqual(
             compose["services"]["dataplane-router"]["ports"],
             ["${MCP_BIND_IP:-127.0.0.1}:${MCP_PORT:-18442}:8080"],
@@ -350,11 +337,11 @@ class ProductionRuntimeContractTests(unittest.TestCase):
         )
         contextforge = compose["services"]["contextforge"]
         self.assertEqual(
-            contextforge["environment"]["SSRF_ALLOWED_NETWORKS"], '["203.0.113.0/24"]'
+            contextforge["environment"]["SSRF_ALLOWED_NETWORKS"], '["172.31.228.0/24"]'
         )
         self.assertEqual(
             compose["networks"]["hub-connectors"]["ipam"]["config"],
-            [{"subnet": "203.0.113.0/24"}],
+            [{"subnet": "172.31.228.0/24"}],
         )
         self.assertTrue(compose["networks"]["hub-connectors"]["internal"])
         self.assertEqual(contextforge["environment"]["API_ALLOW_BASIC_AUTH"], "false")
@@ -391,6 +378,7 @@ class ProductionRuntimeContractTests(unittest.TestCase):
                 "connector-projectbrain",
                 "connector-appops",
                 "connector-stitch",
+                "connector-devrunbook",
             },
         )
         self.assertIn("hub-connectors", compose["services"]["control-api"]["networks"])
@@ -401,13 +389,13 @@ class ProductionRuntimeContractTests(unittest.TestCase):
             (ROOT / "infrastructure/compose/docker-compose.yml").read_text(encoding="utf-8")
         )
         expected = {
-            "hub-edge": "203.0.113.0/24",
-            "hub-egress": "203.0.113.0/24",
-            "hub-control": "203.0.113.0/24",
-            "hub-broker": "203.0.113.0/24",
-            "hub-data": "203.0.113.0/24",
-            "hub-observe": "203.0.113.0/24",
-            "hub-connectors": "203.0.113.0/24",
+            "hub-edge": "172.31.220.0/24",
+            "hub-egress": "172.31.221.0/24",
+            "hub-control": "172.31.222.0/24",
+            "hub-broker": "172.31.223.0/24",
+            "hub-data": "172.31.224.0/24",
+            "hub-observe": "172.31.225.0/24",
+            "hub-connectors": "172.31.228.0/24",
         }
         actual = {
             name: network["ipam"]["config"][0]["subnet"]
@@ -517,7 +505,7 @@ class ProductionRuntimeContractTests(unittest.TestCase):
                 workspace_id=workspace_id,
                 gateway_base_url="http://contextforge-control:4444/mcp",
             ).aliases()
-        self.assertEqual(len(aliases), 14)
+        self.assertEqual(len(aliases), 12)
         ludarium = next(item for item in aliases if item.project_slug == "ludarium")
         self.assertEqual(len(ludarium.bindings), 1)
         self.assertEqual(
@@ -617,51 +605,6 @@ class ProductionRuntimeContractTests(unittest.TestCase):
             inherited = next(row for row, slug in rows if slug == profile)
             self.assertTrue(inherited.enabled)
             self.assertEqual(inherited.constraints["inheritedFrom"], "gitea-all/prod")
-        engine.dispose()
-
-    def test_openchamber_clients_inherit_the_optional_readonly_profile(self) -> None:
-        from sqlalchemy import select
-
-        from services.control_api.persistence import Base, create_engine_from_url, session_factory
-        from services.control_api.persistence.models import ClientBindingRow, ProjectRow
-        from services.runtime.state_sync import sync_runtime_state
-
-        engine = create_engine_from_url("sqlite:///:memory:")
-        Base.metadata.create_all(engine)
-        sessions = session_factory(engine)
-        client_id = UUID("22222222-2222-4222-8222-222222222222")
-        binding = [
-            {
-                "clientId": str(client_id),
-                "subject": "svc-chatgpt-openchamber",
-                "project": "openchamber-agent",
-                "environment": "prod",
-                "enabled": True,
-            }
-        ]
-        with patch.dict(
-            "os.environ", {"MCP_CLIENT_BINDINGS_JSON": json.dumps(binding)}, clear=False
-        ):
-            for _ in range(2):
-                with sessions() as session, session.begin():
-                    sync_runtime_state(
-                        session,
-                        ROOT / "catalog",
-                        "https://auth.itworx.test/application/o/itworx/",
-                    )
-
-        with sessions() as session:
-            rows = session.execute(
-                select(ClientBindingRow, ProjectRow.slug)
-                .join(ProjectRow, ProjectRow.id == ClientBindingRow.project_id)
-                .where(ClientBindingRow.client_id == client_id)
-                .order_by(ProjectRow.slug)
-            ).all()
-
-        self.assertEqual([slug for _, slug in rows], ["openchamber-agent", "openchamber-analysis"])
-        inherited = next(row for row, slug in rows if slug == "openchamber-analysis")
-        self.assertTrue(inherited.enabled)
-        self.assertEqual(inherited.constraints["inheritedFrom"], "openchamber-agent/prod")
         engine.dispose()
 
     def test_reconciliation_refreshes_changed_gateway_descriptor_once(self) -> None:
@@ -1051,6 +994,15 @@ class ProductionRuntimeContractTests(unittest.TestCase):
                     name="Codex workstation",
                     project_slug="ludarium",
                 )
+            from sqlalchemy import event
+
+            writes = []
+
+            def capture(_conn, _cursor, statement, *_args):
+                if statement.lower().startswith("update client_bindings "):
+                    writes.append(statement)
+
+            event.listen(engine, "before_cursor_execute", capture)
             with sessions() as session, session.begin():
                 sync_runtime_state(session, ROOT / "catalog", issuer)
             with sessions() as session:
@@ -1059,6 +1011,7 @@ class ProductionRuntimeContractTests(unittest.TestCase):
                 self.assertIsNotNone(client)
                 self.assertIsNotNone(binding)
                 self.assertEqual(client.status, "active")
+                self.assertEqual(writes, [])
                 self.assertTrue(binding.enabled)
         engine.dispose()
 
@@ -1315,6 +1268,46 @@ class ProductionRuntimeContractTests(unittest.TestCase):
         )
         self.assertEqual(events[0].sanitized_arguments["authorization"], "<redacted>")
         self.assertNotIn("never-store-this", str(events))
+        engine.dispose()
+
+    def test_audit_rows_carry_the_issuer_the_principal_signed_in_with(self) -> None:
+        from sqlalchemy import select
+
+        from packages.hub_policy import AuditEvent
+        from services.control_api.persistence import Base, create_engine_from_url, session_factory
+        from services.control_api.persistence.models import AuditEventRow
+        from services.runtime.audit import SqlAlchemyAuditLog
+        from services.runtime.state_sync import sync_runtime_state
+
+        engine = create_engine_from_url("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        sessions = session_factory(engine)
+        default = "https://auth.itworx.test/application/o/itworx/"
+        other = "https://auth.itworx.test/application/o/second/"
+        with patch.dict("os.environ", {"MCP_CLIENT_BINDINGS_JSON": "[]"}, clear=False):
+            with sessions() as session, session.begin():
+                workspace_id = sync_runtime_state(session, ROOT / "catalog", default)
+        log = SqlAlchemyAuditLog(sessions, issuer=default)
+        for principal, issuer in (("first", None), ("second", other)):
+            log.append(
+                AuditEvent(
+                    trace_id=principal,
+                    workspace=str(workspace_id),
+                    project="ludarium",
+                    environment="prod",
+                    principal=principal,
+                    principal_issuer=issuer,
+                    tool="unraid.host.status",
+                    policy_decision="allow",
+                    arguments_hash="0" * 64,
+                    outcome="success",
+                )
+            )
+        with sessions() as session:
+            rows = session.execute(
+                select(AuditEventRow.principal_subject, AuditEventRow.principal_issuer)
+            ).all()
+        self.assertEqual({tuple(row) for row in rows}, {("first", default), ("second", other)})
         engine.dispose()
 
     def test_connector_identity_assertion_is_short_lived_and_tamper_evident(self) -> None:

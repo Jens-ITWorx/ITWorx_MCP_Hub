@@ -1,0 +1,82 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Devrunbook Workspace Standards Propose",
+    "slug": "devrunbook-workspace-standards-propose"
+  },
+  "spec": {
+    "canonicalName": "devrunbook.workspace.standards.propose",
+    "version": "1.0.0",
+    "connectorType": "devrunbook",
+    "description": "Propose the complete list of workspace standards. The proposal replaces any open proposal and does not change prompts: a workspace owner reviews and confirms it in DevRunbook under Settings. Do not include secrets, tokens or passwords.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "conventions"
+      ],
+      "properties": {
+        "conventions": {
+          "minItems": 1,
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "topic": {
+                "type": "string",
+                "enum": [
+                  "code-style",
+                  "architecture",
+                  "testing",
+                  "commits",
+                  "pull-requests",
+                  "documentation",
+                  "security",
+                  "release",
+                  "other"
+                ]
+              },
+              "rule": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              }
+            },
+            "required": [
+              "topic",
+              "rule"
+            ]
+          },
+          "description": "The complete proposed list"
+        },
+        "note": {
+          "description": "Why these standards are proposed",
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

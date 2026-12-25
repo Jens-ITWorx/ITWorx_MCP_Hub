@@ -27,8 +27,9 @@ for (const viewport of viewports) {
       const dimensions = await page.evaluate(() => ({ document: document.documentElement.scrollWidth, viewport: innerWidth }));
       expect(dimensions.document, path).toBeLessThanOrEqual(dimensions.viewport + 1);
       if (path === "/" && viewport.width <= 430) {
-        await expect(page.getByLabel("Project status records")).toBeVisible();
-        await expect(page.getByLabel("Project status table")).toBeHidden();
+        await expect(page.getByRole("list", { name: "Systems" })).toBeVisible();
+        await page.getByRole("button", { name: "By project" }).click();
+        await expect(page.getByRole("list", { name: "Projects" })).toBeVisible();
         const grid = await page.locator(".primary-metrics").evaluate((element) => getComputedStyle(element).gridTemplateColumns);
         expect(grid.split(" ")).toHaveLength(1);
       }
@@ -149,18 +150,19 @@ test("the dashboard action inbox starts with four signals and expands the rest o
     const snapshot = await response.json();
     snapshot.generatedAt = new Date().toISOString();
     snapshot.staleAfterSeconds = 3600;
-    snapshot.health = { hub: "healthy", gateway: "healthy", detail: "Fixture is current." };
-    snapshot.connectors = Array.from({ length: 6 }, (_, index) => ({
+    // Six distinct actionable signals: grouped routes would collapse into one.
+    snapshot.health = { hub: "degraded", gateway: "degraded", detail: "Fixture hub is degraded." };
+    snapshot.connectors = (["degraded", "unavailable"] as const).map((state, index) => ({
       id: `inbox-fixture-${index + 1}`,
       name: `Inbox fixture ${index + 1}`,
       project: "ludarium",
-      state: "degraded",
+      state,
       detail: "A controlled connector needs review.",
       registrationState: "registered",
-      readiness: { state: "unknown", detail: "No live probe was requested.", observedAt: null, source: "not-probed" },
+      readiness: { state, detail: "Probe answered.", observedAt: new Date().toISOString(), source: "probed" },
     }));
-    snapshot.drift = { count: 0, projects: [], known: true, detail: "No drift." };
-    snapshot.backup = { state: "healthy", lastSuccessfulAt: null, detail: "Fixture backup state." };
+    snapshot.drift = { count: 1, projects: ["ludarium"], known: true, detail: "Fixture drift." };
+    snapshot.backup = { state: "degraded", lastSuccessfulAt: null, detail: "Fixture backup state." };
     snapshot.denials = { count: 0, window: "24h" };
     await route.fulfill({ json: snapshot });
   });
@@ -172,13 +174,13 @@ test("the dashboard action inbox starts with four signals and expands the rest o
   await overview.getByRole("link", { name: "Review action inbox" }).press("Enter");
   await expect(inbox.getByRole("heading")).toBeFocused();
   await expect(inbox.locator(".exception-item")).toHaveCount(4);
+  await expect(inbox.getByRole("link", { name: /Inbox fixture 2/ })).toBeVisible();
   await expect(inbox.getByRole("link", { name: /Inbox fixture 1/ })).toBeVisible();
-  await expect(inbox.getByRole("link", { name: /Inbox fixture 4/ })).toBeVisible();
-  await expect(inbox.getByRole("link", { name: /Inbox fixture 5/ })).toHaveCount(0);
+  await expect(inbox.getByRole("link", { name: /Backup freshness/ })).toHaveCount(0);
 
   await inbox.getByRole("button", { name: "Show 2 more signals" }).click();
   await expect(inbox.locator(".exception-item")).toHaveCount(6);
-  await expect(inbox.getByRole("link", { name: /Inbox fixture 6/ })).toBeVisible();
+  await expect(inbox.getByRole("link", { name: /Backup freshness/ })).toBeVisible();
   await inbox.getByRole("button", { name: "Show fewer signals" }).click();
   await expect(inbox.locator(".exception-item")).toHaveCount(4);
 });

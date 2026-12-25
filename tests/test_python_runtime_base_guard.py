@@ -42,11 +42,12 @@ cat() { printf '%s\n' "$TEST_RELEASE"; }
 python_fixture() { test "$TEST_PYTHON_OK" = yes; }
 apk() {
     if test "$1" = add; then
-        test "$#" = 11 || return 90
-        test "$2 $3 $4" = "--no-cache --upgrade busybox=1.37.0-r32" || return 90
-        test "$5 $6" = "busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32" || return 90
+        test "$#" = 12 || return 90
+        test "$2 $3 $4" = "--no-cache --upgrade busybox=1.37.0-r35" || return 90
+        test "$5 $6" = "busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35" || return 90
         test "$7 $8" = "libssl3=3.5.10-r0 libcrypto3=3.5.10-r0" || return 90
         test "$9 ${10} ${11}" = "musl=1.2.6-r3 musl-utils=1.2.6-r3 zlib=1.4-r0" || return 90
+        test "${12}" = "sqlite-libs=3.54.1-r1" || return 90
         test "$TEST_APK_MODE" != install-error
         return
     fi
@@ -57,11 +58,11 @@ apk() {
     test "$TEST_APK_MODE" != missing || return 2
     test "$TEST_APK_MODE" != query-error || return 73
     case "$package" in
-      busybox|busybox-binsh|ssl_client) version=1.37.0-r32 ;;
+      busybox|busybox-binsh|ssl_client) version=1.37.0-r35 ;;
       libssl3|libcrypto3) version=3.5.10-r0 ;;
       libuuid) version=2.42.3-r1 ;;
       libncursesw) version=6.6_p20260516-r0 ;;
-      sqlite-libs) version=3.53.4-r0 ;;
+      sqlite-libs) version=3.54.1-r1 ;;
       musl|musl-utils) version=1.2.6-r3 ;;
       zlib) version=1.4-r0 ;;
       *) return 92 ;;

@@ -10,6 +10,39 @@ from scripts import validate_pack
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize(
+    ("canonical_name", "risk", "accepted"),
+    [
+        ("devrunbook.workspace.standards.propose", "R2", True),
+        ("devrunbook.workspace.standards.propose", "R3", False),
+        ("devrunbook.workspace.standards.confirm", "R2", False),
+        ("devrunbook.workspace.arbitrary.apply", "R2", False),
+    ],
+)
+def test_devrunbook_workspace_write_allowlist_is_exact(
+    monkeypatch: pytest.MonkeyPatch, canonical_name: str, risk: str, accepted: bool
+) -> None:
+    tool_path = ROOT / "catalog/tools/devrunbook-workspace-standards-propose.yaml"
+    policy_path = next((ROOT / "catalog/policies").glob("*global-deny*"))
+    tool = validate_pack.load_json(tool_path)
+    tool["spec"]["canonicalName"] = canonical_name
+    tool["spec"]["riskClass"] = risk
+    policy = validate_pack.load_json(policy_path)
+    monkeypatch.setattr(
+        validate_pack,
+        "read_catalog_documents",
+        lambda _errors: [(tool_path, tool), (policy_path, policy)],
+    )
+    errors: list[str] = []
+    validate_pack.validate_catalog(errors, [])
+    if accepted:
+        assert errors == []
+    else:
+        assert any("invalid risk class" in error for error in errors)
+        if canonical_name != "devrunbook.workspace.standards.propose":
+            assert any("not an approved controlled write tool" in error for error in errors)
+
+
 def test_rombuilder_controlled_write_set_contains_only_exact_governed_tools() -> None:
     assert validate_pack.CONTROLLED_ROMBUILDER_WRITE_TOOLS == {
         "rombuilder.draft.propose",

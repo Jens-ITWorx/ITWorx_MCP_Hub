@@ -6,6 +6,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 from services.control_api.catalog import CatalogLoader
 from services.control_api.contextforge import (
@@ -238,6 +239,47 @@ def test_disabled_project_blocked(setup: Any) -> None:
     assert not mutations(fake)
 
 
+def test_server_that_left_the_catalog_blocks_only_while_it_is_enabled(setup: Any) -> None:
+    client, sessions, _, _, _, project_id, _ = setup
+    with sessions() as session, session.begin():
+        served = session.scalars(
+            select(VirtualServerRow).where(VirtualServerRow.project_id == project_id)
+        ).first()
+        leftover = VirtualServerRow(
+            id=uuid4(),
+            workspace_id=served.workspace_id,
+            project_id=project_id,
+            environment_id=served.environment_id,
+            slug="server-ops-old",
+            enabled=True,
+            gateway_external_id=uuid4().hex,
+            desired_hash="a" * 64,
+        )
+        session.add(leftover)
+        leftover_id = leftover.id
+    result = preview_project(client, sessions, ROOT / "catalog", "server-ops")
+    assert result["errors"] == ["unregistered_route"]
+    with sessions() as session, session.begin():
+        session.get(VirtualServerRow, leftover_id).enabled = False
+    result = preview_project(client, sessions, ROOT / "catalog", "server-ops")
+    assert result["errors"] == []
+
+
+def test_a_connector_without_a_gateway_blocks_the_project(setup: Any) -> None:
+    client, sessions, fake, report, *_ = setup
+    project = next(
+        item.payload
+        for item in report.documents
+        if item.kind == "Project" and item.slug == "server-ops"
+    )
+    project["spec"]["connectorBindings"].append(
+        {"ref": "database-metadata-default", "environments": ["prod"], "verification": "verified"}
+    )
+    result = preview_project(client, sessions, ROOT / "catalog", "server-ops")
+    assert result["errors"] == ["disabled_connector"]
+    assert not mutations(fake)
+
+
 def test_missing_external_registration_is_not_created(setup: Any) -> None:
     client, sessions, fake, *_ = setup
     key = next(key for key, value in fake.servers.items() if value["name"] == "server-ops-prod")
@@ -413,22 +455,16 @@ def test_all_project_previews_after_normal_bootstrap_require_complete_schema_evi
         }
         assert {name for name, result in results.items() if result["valid"]} == {
             "devrunbook",
-            "gitea-all",
-            "gitea-analysis",
-            "gitea-loop",
-            "mobilityops",
-            "openchamber-agent",
-            "openchamber-analysis",
-            "server-ops",
-            "stitch-design",
-        }
-        assert {
-            name for name, result in results.items() if result["errors"] == ["disabled_connector"]
-        } == {
             "forgeflow",
             "general-infrastructure",
             "geointel",
+            "gitea-all",
+            "gitea-analysis",
+            "gitea-loop",
             "ludarium",
+            "mobilityops",
+            "server-ops",
+            "stitch-design",
             "vacatureradar",
         }
         assert results["knowledge-hub"]["errors"] == ["unknown_project"]

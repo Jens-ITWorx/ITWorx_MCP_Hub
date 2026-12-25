@@ -126,6 +126,7 @@ class ROMbuilderSettings(BaseModel):
     base_url: str = Field(min_length=1, max_length=2048)
     token_reference: str = Field(min_length=1, max_length=512)
     timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    status_read_seconds: float | None = Field(default=None, gt=0, le=45)
     max_response_bytes: int = Field(default=262144, ge=1024, le=4 * 1024 * 1024)
     allow_insecure_http: bool = False
 
@@ -249,7 +250,7 @@ class ROMbuilderClient:
         params: Mapping[str, str] | None = None,
         json_body: Mapping[str, Any] | None = None,
         correlation_id: str | None = None,
-        timeout: float | None = None,
+        timeout: float | httpx.Timeout | None = None,
     ) -> dict[str, Any]:
         token = self._token_provider.get_token(self.settings.token_reference)
         headers = {
@@ -338,7 +339,13 @@ class ROMbuilderClient:
         return cast(dict[str, Any], payload)
 
     def status(self, client_id: str, *, correlation_id: str | None = None) -> dict[str, Any]:
-        return self._request(client_id, "GET", "/status", correlation_id=correlation_id)
+        # Status aggregates several build reports. Only extend the read phase,
+        # never connection establishment, mutations or other operations.
+        budget = self.settings.status_read_seconds
+        timeout = httpx.Timeout(self.settings.timeout_seconds, read=budget) if budget else None
+        return self._request(
+            client_id, "GET", "/status", correlation_id=correlation_id, timeout=timeout
+        )
 
     def authoring_search(
         self,

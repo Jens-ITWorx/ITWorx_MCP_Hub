@@ -3,6 +3,8 @@
 ## Stable categories
 
 - `AUTHENTICATION_REQUIRED`
+- `AUTHENTICATION_UNAVAILABLE`: the identity provider or the database behind it did
+  not answer (HTTP 503, retryable). The token may be fine, so do not log in again;
 - `TOKEN_INVALID`
 - `ACCESS_DENIED`
 - `PROJECT_NOT_FOUND`
@@ -55,6 +57,35 @@ Example:
 }
 ```
 
-The dataplane retries only MCP protocol reads and catalogued R1 tools, once.
+## Tool errors
+
+A connector reports an expected failure as a tool result with `isError: true`. The
+same object is in `structuredContent` and, as JSON, in the text block:
+
+```json
+{
+  "code": "INVALID_ARGUMENTS",
+  "message": "knowledge.document.search arguments are invalid",
+  "operation": "knowledge.document.search",
+  "unknownArguments": [],
+  "missingArguments": [],
+  "invalidArguments": [{ "argument": "limit", "rule": "maximum", "expected": 20 }],
+  "allowedArguments": ["cursor", "limit", "query", "sourceTypes"]
+}
+```
+
+It is a result and not a JSON-RPC error because ContextForge passes a JSON-RPC error
+on as one line of text; the code would then reach neither the model nor the audit
+log. Codes shared by the connectors are `INVALID_ARGUMENTS`, `INVALID_CURSOR`,
+`NOT_FOUND` and `ACCESS_DENIED`; upstream failures keep their connector prefix, such
+as `GITEA_NOT_FOUND`. A rejected value is never repeated in the message. An
+unexpected exception stays in the server log and reads `Error executing tool`.
+
+## Stdio bridge
+
+`scripts/mcp_stdio_bridge.py` answers its own failures as JSON-RPC errors with the
+request id and the stable name in `error.data.code`. Notifications get no answer.
+
+The dataplane retries only MCP protocol reads and idempotent catalogued R1 tools, once.
 Connector-local Gitea GETs use at most three bounded attempts. R2, R3 and unknown
 operations are never automatically retried.

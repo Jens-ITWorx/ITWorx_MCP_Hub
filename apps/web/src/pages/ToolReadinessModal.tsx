@@ -1,10 +1,13 @@
+import { ProjectsOf, SystemLink } from "../components/Relations";
+import { useEcosystem } from "../use-ecosystem";
 import { useEffect, useMemo, useState } from "react";
 import { safeApiMessage } from "../api";
 import { Modal } from "../components/Modal";
 import { SchemaInputFields } from "../components/SchemaInputFields";
 import { StatusPill } from "../components/StatusPill";
 import type { ManagementApiClient, ResourceRecord, ToolDefinition, ToolInvocationResult, ToolReadinessResult } from "../contracts";
-import { useProjectEnvironments, useProjectOptions } from "../hooks";
+import { useWorkflowScope } from "../hooks";
+import { WorkflowScope } from "../components/WorkflowScope";
 import { useCan } from "../rbac-context";
 import { defaultSchemaInputValues, parseSchemaArguments } from "../schema-input";
 import { recordToolRun } from "../tool-history";
@@ -19,6 +22,14 @@ function renderOutput(invocation: ToolInvocationResult): string {
   } catch {
     return "The result could not be displayed as JSON.";
   }
+}
+
+/** Where this tool lives: the system that answers and the projects linked to it. */
+function ToolPlace({ type }: { type?: string | null }) {
+  const ecosystem = useEcosystem();
+  const system = type ? ecosystem?.systems.find((item) => item.route.type === type) : undefined;
+  if (!system) return null;
+  return <dl className="tool-place"><div><dt>Answered by</dt><dd><SystemLink system={system} /></dd></div><div><dt>Projects linked to it</dt><dd><ProjectsOf system={system} ecosystem={ecosystem} limit={5} /></dd></div></dl>;
 }
 
 export function ToolReadinessModal({
@@ -36,10 +47,8 @@ export function ToolReadinessModal({
 }) {
   const canTest = useCan("tool.test");
   const canInvoke = useCan("tool.invoke");
-  const projects = useProjectOptions(api);
-  const [project, setProject] = useState(initialProject ?? "");
-  const environments = useProjectEnvironments(api, project);
-  const [environment, setEnvironment] = useState(initialEnvironment ?? "");
+  const selection = useWorkflowScope(api, initialProject, initialEnvironment);
+  const { project, environment } = selection;
   const [definition, setDefinition] = useState<ToolDefinition | null>(null);
   const [rawArguments, setRawArguments] = useState<Record<string, string>>({});
   const [result, setResult] = useState<ToolReadinessResult | null>(null);
@@ -50,27 +59,6 @@ export function ToolReadinessModal({
   const [copyStatus, setCopyStatus] = useState("");
   const [busy, setBusy] = useState<"readiness" | "invoke" | "">("");
   const canonicalName = tool.canonicalName;
-
-  useEffect(() => {
-    if (!projects.length) return;
-    if (initialProject) {
-      setProject(projects.some((item) => item.id === initialProject) ? initialProject : "");
-      return;
-    }
-    setProject((current) => projects.some((item) => item.id === current) ? current : projects[0]?.id ?? "");
-  }, [initialProject, projects]);
-
-  useEffect(() => {
-    if (!project) {
-      setEnvironment("");
-      return;
-    }
-    if (initialEnvironment) {
-      setEnvironment(environments.includes(initialEnvironment) ? initialEnvironment : "");
-      return;
-    }
-    setEnvironment((current) => environments.includes(current) ? current : environments[0] ?? "");
-  }, [environments, initialEnvironment, project]);
 
   useEffect(() => {
     setDefinition(null);
@@ -113,14 +101,7 @@ export function ToolReadinessModal({
     clearRunState();
     setError("");
   };
-  const changeProject = (value: string) => {
-    setProject(value);
-    setEnvironment("");
-    clearRunState();
-    setError("");
-  };
-  const changeEnvironment = (value: string) => {
-    setEnvironment(value);
+  const clearScopeResult = () => {
     clearRunState();
     setError("");
   };
@@ -175,18 +156,13 @@ export function ToolReadinessModal({
     }
   };
 
-  const projectContextMissing = Boolean(initialProject && projects.length > 0 && !projects.some((item) => item.id === initialProject));
-  const environmentContextMissing = Boolean(initialEnvironment && project && environments.length > 0 && !environments.includes(initialEnvironment));
-
   return <Modal open title={`Tool console · ${tool.name}`} onClose={onClose}>
     <div className="tool-console" aria-busy={Boolean(busy)}>
       <p className="muted">Check this cataloged read-only route, then invoke it through the audited operator path. Arguments and output stay in this page and are never saved in recent history.</p>
+      <ToolPlace type={tool.connectorType} />
       <div className="form-grid readiness-form tool-scope-form">
-        <label>Project<select aria-label="Project" value={project} onChange={(event) => changeProject(event.target.value)} disabled={projects.length === 0 || Boolean(busy)}><option value="">{projects.length === 0 ? "No registered projects" : "Select a project…"}</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <label>Environment<select aria-label="Environment" value={environment} onChange={(event) => changeEnvironment(event.target.value)} disabled={!project || environments.length === 0 || Boolean(busy)}><option value="">{!project ? "Select a project first" : environments.length === 0 ? "No registered environments" : "Select an environment…"}</option>{environments.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
+        <WorkflowScope scope={selection} disabled={Boolean(busy)} onChange={clearScopeResult} />
       </div>
-      {projectContextMissing ? <p className="notice notice-info">The project from this recent run is no longer registered. Choose a current project to continue.</p> : null}
-      {environmentContextMissing ? <p className="notice notice-info">The environment from this recent run is not registered for this project. Choose a current environment to continue.</p> : null}
       {definition ? <SchemaInputFields key={canonicalName} schema={definition.inputSchema} rawValues={rawArguments} errors={parsedInput.errors} onChange={updateArgument} disabled={Boolean(busy)} /> : error ? null : <p className="muted" role="status">Loading the registered input schema…</p>}
       {definition && !definition.readOnly ? <p className="notice notice-info">This tool is not registered as read-only, so this console will not invoke it.</p> : null}
       {!canTest ? <p className="notice notice-info">Tool readiness requires the operator or admin role.</p> : null}
@@ -197,7 +173,7 @@ export function ToolReadinessModal({
       </div>
       {error ? <p className="error-text" role="alert">{error}</p> : null}
       {currentResult ? <div className="readiness-result" role="status"><div className="readiness-summary"><StatusPill value={currentResult.ready ? "healthy" : "degraded"}/><strong>{currentResult.ready ? "Ready" : "Not ready"}</strong><span>{currentResult.project} / {currentResult.environment}</span></div><dl className="readiness-checks"><div><dt>Input</dt><dd><StatusPill value={currentResult.checks.input.valid ? "healthy" : "degraded"}/>{currentResult.checks.input.valid ? "Schema valid" : currentResult.checks.input.errors.join(" · ")}</dd></div><div><dt>Policy</dt><dd><StatusPill value={currentResult.checks.policy.allowed ? "healthy" : "degraded"}/>{currentResult.checks.policy.decision} · {currentResult.checks.policy.reasonCode}</dd></div><div><dt>Connector</dt><dd><StatusPill value={currentResult.checks.connector.reachable ? "healthy" : "unavailable"}/>{currentResult.checks.connector.status} · {currentResult.checks.connector.detail}</dd></div></dl><p className="muted">{currentResult.note}</p><small>Readiness trace {currentResult.checks.policy.traceId}</small></div> : null}
-      {currentInvocation ? <div className="tool-result" role="status"><div className="panel-heading"><div><p className="eyebrow">Invocation result</p><h3>{currentInvocation.ok ? "Completed" : "Controlled error"}</h3></div><button className="button button-small button-secondary" onClick={() => void copyResult()}>Copy displayed result</button></div><pre aria-label="Tool invocation output">{renderOutput(currentInvocation)}</pre><small>Audit trace {currentInvocation.traceId}</small>{copyStatus ? <p className="copy-status" role="status">{copyStatus}</p> : null}</div> : null}
+      {currentInvocation ? <div className="tool-result" role="status"><div className="panel-heading"><div><h3>{currentInvocation.ok ? "Completed" : "Controlled error"}</h3></div><button className="button button-small button-secondary" onClick={() => void copyResult()}>Copy displayed result</button></div><pre aria-label="Tool invocation output">{renderOutput(currentInvocation)}</pre><small>Audit trace {currentInvocation.traceId}</small>{copyStatus ? <p className="copy-status" role="status">{copyStatus}</p> : null}</div> : null}
     </div>
   </Modal>;
 }

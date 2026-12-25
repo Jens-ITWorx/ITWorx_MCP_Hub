@@ -78,6 +78,7 @@ def _contextforge_contract_checks(
         and service_environment.get("MCPGATEWAY_SKIP_MIGRATIONS") == "true"
     )
     required_runtime_mounts = {
+        "../images/contextforge/single-worker.conf:/app/gunicorn.config.py:ro",
         "../images/contextforge/entrypoint.sh:/opt/itworx/contextforge-entrypoint.sh:ro",
         "../images/contextforge/runtime-contract.json:/opt/itworx/contextforge-runtime-contract.json:ro",
         "../../scripts/contextforge_runtime_contract.py:/opt/itworx/contextforge-runtime-contract.py:ro",
@@ -228,10 +229,12 @@ REQUIRED_SECRET_FILES = (
     "hub_session_signing_key",
     "gitea_mcp_token",
     "gitea_mcp_write_token",
+    "worker_gitea_token",
     "mobilityops_service_token",
     "projectbrain_hub_service_token",
     "appops_hub_service_token",
     "stitch_api_key",
+    "devrunbook_hub_token",
     "redis_password",
 )
 
@@ -249,6 +252,7 @@ IMAGE_ENVIRONMENT = {
     "connector-projectbrain": "CONNECTOR_PROJECTBRAIN_IMAGE",
     "connector-appops": "CONNECTOR_APPOPS_IMAGE",
     "connector-stitch": "CONNECTOR_STITCH_IMAGE",
+    "connector-devrunbook": "CONNECTOR_DEVRUNBOOK_IMAGE",
     "docker-read-broker": "DOCKER_READ_BROKER_IMAGE",
     "observability-collector": "OBSERVABILITY_COLLECTOR_IMAGE",
 }
@@ -267,6 +271,7 @@ REQUIRED_SERVICES = {
     "connector-projectbrain",
     "connector-appops",
     "connector-stitch",
+    "connector-devrunbook",
     "docker-read-broker",
     "observability-collector",
 }
@@ -693,7 +698,11 @@ def _topology_checks(
     for name, service in services.items():
         published = service.get("ports", [])
         if published and name not in {"web", "dataplane-router", "inspector"}:
-            ports_ok = False
+            # The control API may publish its analytics export on loopback only.
+            if name != "control-api" or not all(
+                str(raw).startswith("127.0.0.1:") for raw in published
+            ):
+                ports_ok = False
         for raw in published:
             parts = str(raw).split(":")
             if len(parts) != 3:

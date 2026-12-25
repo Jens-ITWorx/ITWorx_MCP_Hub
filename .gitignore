@@ -9,6 +9,9 @@ secrets/*
 *.p12
 *.pfx
 
+# generated per release export (scripts/export_release.py), never committed
+PACK_MANIFEST.json
+
 # Python
 __pycache__/
 *.py[cod]

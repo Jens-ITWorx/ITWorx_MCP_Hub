@@ -1,0 +1,113 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Devrunbook Project Standards Propose",
+    "slug": "devrunbook-project-standards-propose"
+  },
+  "spec": {
+    "canonicalName": "devrunbook.project.standards.propose",
+    "version": "2.0.0",
+    "connectorType": "devrunbook",
+    "description": "Propose the project standards (conventions such as code style, testing and commit rules, plus branch conventions and environment constraints) for a project. This changes no profile or prompt: a workspace owner accepts or discards the proposal on the DevRunbook project page. A new proposal replaces the open one. Pass the revision you read with devrunbook.project.get as expectedRevision.",
+    "riskClass": "R2",
+    "readOnly": false,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repositoryId",
+        "expectedRevision",
+        "conventions"
+      ],
+      "properties": {
+        "repositoryId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "conventions": {
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "topic": {
+                "type": "string",
+                "enum": [
+                  "code-style",
+                  "architecture",
+                  "testing",
+                  "commits",
+                  "pull-requests",
+                  "documentation",
+                  "security",
+                  "release",
+                  "other"
+                ]
+              },
+              "rule": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              }
+            },
+            "required": [
+              "topic",
+              "rule"
+            ]
+          },
+          "description": "The complete list; it replaces the current conventions"
+        },
+        "branchConventions": {
+          "description": "Replaces the branch conventions when given",
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "environmentConstraints": {
+          "description": "Replaces the environment constraints when given",
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "note": {
+          "description": "Why, in one or two sentences, for the owner who decides",
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:write"
+    ]
+  }
+}

@@ -13,7 +13,12 @@ export type IconName =
   | "settings"
   | "search"
   | "refresh"
-  | "arrow";
+  | "arrow"
+  | "motion"
+  | "contrast"
+  | "close"
+  | "chevron"
+  | "signout";
 
 const paths: Record<IconName, ReactNode> = {
   overview: <><path d="M4 13h6V4H4v9Zm0 7h6v-4H4v4Zm10 0h6v-9h-6v9Zm0-16v4h6V4h-6Z" /></>,
@@ -29,6 +34,11 @@ const paths: Record<IconName, ReactNode> = {
   search: <><circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" /></>,
   refresh: <><path d="M20 6v5h-5M4 18v-5h5" /><path d="M18.2 9A7 7 0 0 0 6.1 6.2L4 11M5.8 15A7 7 0 0 0 17.9 17.8L20 13" /></>,
   arrow: <><path d="M5 12h14M14 7l5 5-5 5" /></>,
+  motion: <><path d="M3 12c2.2-4 4.4-4 6.6 0s4.4 4 6.6 0 3.6-3.2 4.8-2" /><circle cx="3" cy="12" r=".6" /></>,
+  contrast: <><circle cx="12" cy="12" r="8" /><path d="M12 4v16a8 8 0 0 0 0-16Z" fill="currentColor" stroke="none" /></>,
+  close: <><path d="M6 6l12 12M18 6 6 18" /></>,
+  signout: <><path d="M14 4.5H6.5A1.5 1.5 0 0 0 5 6v12a1.5 1.5 0 0 0 1.5 1.5H14M10.5 12H20M16.5 8.5 20 12l-3.5 3.5" /></>,
+  chevron: <><path d="m14.5 6-6 6 6 6" /></>,
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

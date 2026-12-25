@@ -51,7 +51,6 @@ def test_project_connector_visibility_is_explicitly_scoped() -> None:
         )
         for server in catalog(slug)["spec"]["virtualServers"]:
             patterns = server["toolAllowPatterns"]
-            assert "project.status.get" in patterns
             assert "knowledge.*" in patterns
             assert not any(
                 pattern.startswith("*") and "project" not in pattern for pattern in patterns

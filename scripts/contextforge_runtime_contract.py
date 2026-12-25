@@ -16,9 +16,6 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import URL
-
 DEFAULT_CONTRACT = Path("/opt/itworx/contextforge-runtime-contract.json")
 EXPECTED_SCHEMA = "itworx.contextforge-runtime-contract/v1"
 ALEMBIC_BIN = "/app/.venv/bin/alembic"
@@ -75,8 +72,7 @@ def validate_contract_shape(contract: Mapping[str, Any]) -> None:
     if not isinstance(production, dict) or not production:
         _fail("contract:productionEnvironment")
     if any(
-        not isinstance(key, str) or not isinstance(value, str)
-        for key, value in production.items()
+        not isinstance(key, str) or not isinstance(value, str) for key, value in production.items()
     ):
         _fail("contract:productionEnvironment")
     policy = contract.get("migrationPolicy")
@@ -154,10 +150,7 @@ def validate_alembic_head(contract: Mapping[str, Any], heads: Iterable[str]) -> 
         _fail("alembic-head")
 
 
-def resolve_database_url(environment: Mapping[str, str]) -> str:
-    configured = environment.get("DATABASE_URL", "")
-    if configured:
-        return configured
+def _password() -> str:
     try:
         password = (
             CONTEXTFORGE_DB_PASSWORD_FILE.read_text(encoding="utf-8")
@@ -168,6 +161,16 @@ def resolve_database_url(environment: Mapping[str, str]) -> str:
         raise RuntimeContractError("database-url") from exc
     if not password:
         _fail("database-url")
+    return password
+
+
+def resolve_database_url(environment: Mapping[str, str]) -> str:
+    from sqlalchemy.engine import URL
+
+    configured = environment.get("DATABASE_URL", "")
+    if configured:
+        return configured
+    password = _password()
     return URL.create(
         "postgresql+psycopg",
         username="contextforge",
@@ -178,15 +181,94 @@ def resolve_database_url(environment: Mapping[str, str]) -> str:
     ).render_as_string(hide_password=False)
 
 
+def _native_revisions(password: str) -> list[str]:
+    """Use the image's libpq directly for the single, fixed, read-only probe."""
+    import ctypes as c
+
+    if "\x00" in password:
+        raise ValueError("Invalid database credential")
+    lib = c.CDLL("/usr/lib64/libpq.so.5")
+    ptr, text, integer = c.c_void_p, c.c_char_p, c.c_int
+
+    def bind(name: str, result: Any, *args: Any) -> Any:
+        fn = getattr(lib, name)
+        fn.restype = result
+        fn.argtypes = args
+        return fn
+
+    strings = c.POINTER(text)
+    connect = bind("PQconnectdbParams", ptr, strings, strings, integer)
+    status = bind("PQstatus", integer, ptr)
+    finish = bind("PQfinish", None, ptr)
+    execute = bind("PQexec", ptr, ptr, text)
+    result_status = bind("PQresultStatus", integer, ptr)
+    count = bind("PQntuples", integer, ptr)
+    value = bind("PQgetvalue", text, ptr, integer, integer)
+    clear = bind("PQclear", None, ptr)
+    params = {
+        b"host": b"postgres",
+        b"port": b"5432",
+        b"user": b"contextforge",
+        b"dbname": b"contextforge",
+        b"password": password.encode(),
+        b"connect_timeout": b"3",
+        b"options": b"-c default_transaction_read_only=on -c statement_timeout=3000",
+    }
+    array = text * (len(params) + 1)
+    conn = connect(array(*params, None), array(*params.values(), None), 0)
+    if not conn:
+        _fail("database-revision")
+    try:
+        if status(conn) != 0:  # CONNECTION_OK
+            _fail("database-revision")
+        rows = execute(conn, b"SELECT version_num FROM alembic_version")
+        if not rows:
+            _fail("database-revision")
+        try:
+            if result_status(rows) != 2:  # PGRES_TUPLES_OK
+                _fail("database-revision")
+            return sorted({value(rows, i, 0).decode("utf-8") for i in range(count(rows))})
+        finally:
+            clear(rows)
+    finally:
+        finish(conn)
+
+
+def _health_revisions() -> list[str]:
+    """The periodic Docker probe uses the same mounted password and database."""
+    password = _password()
+    try:
+        if os.environ.get("HUB_HEALTH_LIBPQ") == "1":
+            return _native_revisions(password)
+        import psycopg
+
+        with psycopg.connect(
+            host="postgres",
+            port=5432,
+            user="contextforge",
+            dbname="contextforge",
+            password=password,
+            connect_timeout=3,
+            autocommit=True,
+            options="-c default_transaction_read_only=on -c statement_timeout=3000",
+        ) as connection:
+            rows = connection.execute("SELECT version_num FROM alembic_version").fetchall()
+            return sorted({str(row[0]) for row in rows if str(row[0])})
+    except Exception as exc:
+        raise RuntimeContractError("database-revision") from exc
+
+
 def query_database_revisions(database_url: str) -> list[str]:
+    from sqlalchemy import create_engine, text
+
     if not database_url:
         _fail("database-url")
     engine = create_engine(database_url, pool_pre_ping=True)
     try:
         with engine.connect() as connection:
-            rows = connection.execute(
-                text("SELECT version_num FROM alembic_version")
-            ).scalars().all()
+            rows = (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+            )
     except Exception as exc:
         raise RuntimeContractError("database-revision") from exc
     finally:
@@ -227,7 +309,9 @@ def verify_runtime(
         validate_alembic_head(contract, query_image_alembic_heads())
     validate_database_revision(
         contract,
-        query_database_revisions(resolve_database_url(environment)),
+        query_database_revisions(resolve_database_url(environment))
+        if image_proofs or environment.get("DATABASE_URL")
+        else _health_revisions(),
     )
 
 

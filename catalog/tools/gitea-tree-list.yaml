@@ -21,6 +21,7 @@
       "required": ["repositoryRef"]
     },
     "outputSchema": {"type": "object"},
+    "attribution": {"repository": "repositoryRef", "ref": "ref"},
     "limits": {"timeoutMs": 15000, "maxOutputBytes": 262144, "maxItems": 1000},
     "redactionProfile": "documents",
     "requiredScopes": ["project:{project}:read"]

@@ -1,0 +1,36 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "Policy",
+  "metadata": {
+    "name": "044 DevRunbook Governed Records",
+    "slug": "044-devrunbook-governed-run-records"
+  },
+  "spec": {
+    "priority": 44,
+    "description": "Allow only the bounded DevRunbook writes for the bound production DevRunbook project: guidance feedback, project standards and workspace standards proposals. DevRunbook starts and tracks no work (D-061) and scopes each call to the Hub token's workspace and role.",
+    "match": {
+      "project": "devrunbook",
+      "environmentClassifications": [
+        "production"
+      ],
+      "connectors": [
+        "devrunbook"
+      ],
+      "riskClasses": [
+        "R2"
+      ],
+      "toolPatterns": [
+        "devrunbook.guidance.feedback.record",
+        "devrunbook.project.standards.propose",
+        "devrunbook.workspace.standards.propose"
+      ]
+    },
+    "conditions": {
+      "requireEnabledClient": true,
+      "requireBinding": true,
+      "maxArgumentBytes": 65536
+    },
+    "decision": "allow_if_conditions",
+    "terminal": true
+  }
+}

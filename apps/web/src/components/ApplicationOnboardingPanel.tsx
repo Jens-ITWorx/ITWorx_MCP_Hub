@@ -39,7 +39,7 @@ export function ApplicationOnboardingPanel({ api, canInvoke }: { api: Pick<Manag
   };
   const ready = result?.status === "ready" && !stale && !error;
   return <section className="panel platform-evidence-panel" aria-labelledby={`${inputId}-heading`} aria-busy={busy}>
-    <div className="panel-heading"><div><p className="eyebrow">Managed application onboarding</p><h3 id={`${inputId}-heading`}>Check an enrollment plan</h3><p className="resource-description">Prepare the required fields and run the official AppOps preflight for one approved plan.</p></div></div>
+    <div className="panel-heading"><div><h3 id={`${inputId}-heading`}>Check an enrollment plan</h3><p className="resource-description">Prepare the required fields and run the official AppOps preflight for one approved plan.</p></div></div>
     <label htmlFor={inputId}><strong>Approved EnrollmentPlanV1 JSON</strong></label>
     <p id={`${inputId}-help`} className="muted">Use secret reference names only. This form keeps the plan in memory until cleared or closed; it sends the plan only when you run preflight. Scope: server-ops / prod.</p>
     <textarea id={inputId} className="platform-enrollment-plan" aria-describedby={`${inputId}-help`} value={raw} onChange={(event) => edit(event.target.value)} rows={8} maxLength={MAX_PLAN_CHARACTERS} autoComplete="off" spellCheck={false} />

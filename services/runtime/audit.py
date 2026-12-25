@@ -1,19 +1,67 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 import time
+from datetime import datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
 from packages.hub_policy import AuditEvent, AuditPage
+from packages.hub_policy.audit import audit_retention_until
 from services.control_api.persistence.models import (
     AuditEventRow,
     EnvironmentRow,
     ProjectRow,
     WorkspaceRow,
 )
+
+
+def management_audit_row(
+    action: str,
+    *,
+    workspace_id: UUID,
+    issuer: str,
+    subject: str,
+    arguments: dict[str, Any],
+    now: datetime,
+    outcome: str = "success",
+    error_code: str | None = None,
+    project_id: UUID | None = None,
+    environment_id: UUID | None = None,
+    virtual_server_id: UUID | None = None,
+    client_id: UUID | None = None,
+) -> AuditEventRow:
+    """The audit row of one management action. ``arguments`` must not hold a secret."""
+    decision = "deny" if outcome == "denied" else "allow"
+    return AuditEventRow(
+        id=uuid4(),
+        occurred_at=now,
+        trace_id=str(uuid4()),
+        workspace_id=workspace_id,
+        project_id=project_id,
+        environment_id=environment_id,
+        virtual_server_id=virtual_server_id,
+        client_id=client_id,
+        event_type=action,
+        tool_name=action,
+        principal_issuer=issuer[:512],
+        principal_subject=subject[:256],
+        policy_decision=decision,
+        matched_rule_ids=[action],
+        policy_trace=[{"action": action, "decision": decision}],
+        arguments_hash=hashlib.sha256(
+            json.dumps(arguments, sort_keys=True).encode("utf-8")
+        ).hexdigest(),
+        sanitized_arguments=arguments,
+        duration_ms=0,
+        outcome=outcome,
+        error_code=error_code,
+        retention_until=audit_retention_until(action, now),
+    )
 
 
 class SqlAlchemyAuditLog:
@@ -87,7 +135,8 @@ class SqlAlchemyAuditLog:
                     project_id=project_id,
                     environment_id=environment_id,
                     event_type=event.event_type,
-                    principal_issuer=self.issuer,
+                    # The router accepts several issuers; the log's own is the fallback.
+                    principal_issuer=event.principal_issuer or self.issuer,
                     principal_subject=event.principal,
                     client_id=event.client_id,
                     tool_name=event.tool,
@@ -100,6 +149,10 @@ class SqlAlchemyAuditLog:
                     outcome=event.outcome,
                     error_code=event.error_code,
                     retention_until=event.retention_until,
+                    repository_ref=event.repository_ref,
+                    branch=event.branch,
+                    pull_request=event.pull_request,
+                    commit_sha=event.commit_sha,
                 )
             )
 
@@ -158,6 +211,10 @@ class SqlAlchemyAuditLog:
                     outcome=row.outcome,
                     error_code=row.error_code,
                     retention_until=row.retention_until,
+                    repository_ref=row.repository_ref,
+                    branch=row.branch,
+                    pull_request=row.pull_request,
+                    commit_sha=row.commit_sha,
                 )
                 for row in selected
             )

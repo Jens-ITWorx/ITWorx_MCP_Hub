@@ -236,10 +236,14 @@ cp "$CONTRACT" "$TMP/contextforge-runtime-contract.json"
 cp "$ENTRYPOINT" "$TMP/contextforge-entrypoint.sh"
 cp "$RUNTIME_VERIFIER" "$TMP/contextforge-runtime-contract.py"
 cp "$SECURITY_REQUIREMENTS" "$TMP/contextforge-security-requirements.txt"
+mkdir "$TMP/hub-runtime"
+cp "$ROOT/services/native-runtime/"{one_worker.py,run-single.sh} "$TMP/hub-runtime/"
+cp "$ROOT/scripts/"contextforge_{inventory_columns,lazy_providers,install_runtime}.py "$TMP/hub-runtime/"
 
 {
   echo "FROM $BASE_IMAGE"
   echo "USER root"
+  cat "$ROOT/infrastructure/images/contextforge/runtime.layer"
   echo 'COPY --chmod=0444 contextforge-runtime-contract.json /opt/itworx/contextforge-runtime-contract.json'
   echo 'COPY contextforge-entrypoint.sh /opt/itworx/contextforge-entrypoint.sh'
   echo 'COPY contextforge-runtime-contract.py /opt/itworx/contextforge-runtime-contract.py'

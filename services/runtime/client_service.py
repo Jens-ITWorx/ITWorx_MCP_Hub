@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import hashlib
-import json
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -22,7 +21,6 @@ from services.control_api.contextforge.client import (
     ROMBUILDER_PRODUCTION_SERVER_NAME,
 )
 from services.control_api.persistence.models import (
-    AuditEventRow,
     ClientBindingRow,
     ClientRow,
     EnvironmentRow,
@@ -30,6 +28,8 @@ from services.control_api.persistence.models import (
     VirtualServerRow,
     WorkspaceRow,
 )
+
+from .audit import management_audit_row
 
 
 class PersistentClientService:
@@ -66,7 +66,13 @@ class PersistentClientService:
         )
 
     def create(
-        self, *, name: str, project: str, environment: str, kind: ClientKind
+        self,
+        *,
+        name: str,
+        project: str,
+        environment: str,
+        kind: ClientKind,
+        actor: AuthenticatedPrincipal | None = None,
     ) -> tuple[ClientRecord, BootstrapHandle, ClientConfig]:
         now = datetime.now(UTC)
         client_id = uuid4()
@@ -152,6 +158,27 @@ class PersistentClientService:
                 )
             )
             session.flush()
+            if actor is not None:
+                session.add(
+                    management_audit_row(
+                        "client.create",
+                        workspace_id=workspace_id,
+                        issuer=actor.issuer,
+                        subject=actor.subject,
+                        arguments={
+                            "action": "client.create",
+                            "clientId": str(client_id),
+                            "project": project,
+                            "environment": environment,
+                            "kind": kind.value,
+                        },
+                        now=now,
+                        project_id=project_row.id,
+                        environment_id=environment_row.id,
+                        virtual_server_id=server.id,
+                        client_id=client_id,
+                    )
+                )
             record = self._record(row)
         return record, bootstrap, generate_config(record, public_host=self.public_host)
 
@@ -176,6 +203,15 @@ class PersistentClientService:
         record = self._get(client_id)
         selected = record if kind is None else record.model_copy(update={"kind": kind})
         return generate_config(selected, public_host=self.public_host)
+
+    @staticmethod
+    def _single_scope(
+        session: Any, bindings: Sequence[ClientBindingRow]
+    ) -> tuple[ClientBindingRow | None, VirtualServerRow | None]:
+        """The binding and server of a client that has exactly one, else nothing."""
+        if len(bindings) != 1:
+            return None, None
+        return bindings[0], session.get(VirtualServerRow, bindings[0].virtual_server_id)
 
     def transition(
         self, client_id: UUID, status: ClientStatus, actor: AuthenticatedPrincipal | None = None
@@ -205,41 +241,22 @@ class PersistentClientService:
             ).all()
             for binding in bindings:
                 binding.enabled = False
-            scope_binding = bindings[0] if len(bindings) == 1 else None
-            scope_server = (
-                session.get(VirtualServerRow, scope_binding.virtual_server_id)
-                if scope_binding is not None
-                else None
-            )
+            scope_binding, scope_server = self._single_scope(session, bindings)
             session.flush()
             action = "client.disable" if status is ClientStatus.DISABLED else "client.revoke"
-            arguments = {"clientId": str(client_id), "action": action}
             session.add(
-                AuditEventRow(
-                    id=uuid4(),
-                    occurred_at=now,
-                    trace_id=str(uuid4()),
+                management_audit_row(
+                    action,
                     workspace_id=row.workspace_id,
+                    issuer=actor.issuer if actor is not None else self.issuer,
+                    subject=actor.subject if actor is not None else "runtime-client-management",
+                    arguments={"clientId": str(client_id), "action": action},
+                    now=now,
+                    # A client bound to several servers has no single scope to name.
                     project_id=scope_binding.project_id if scope_binding else None,
                     environment_id=scope_server.environment_id if scope_server else None,
                     virtual_server_id=scope_server.id if scope_server else None,
                     client_id=row.id,
-                    event_type=action,
-                    tool_name=action,
-                    principal_issuer=(actor.issuer if actor is not None else self.issuer)[:512],
-                    principal_subject=(
-                        actor.subject if actor is not None else "runtime-client-management"
-                    )[:256],
-                    policy_decision="allow",
-                    matched_rule_ids=[action],
-                    policy_trace=[{"action": action, "decision": "allow"}],
-                    arguments_hash=hashlib.sha256(
-                        json.dumps(arguments, sort_keys=True).encode("utf-8")
-                    ).hexdigest(),
-                    sanitized_arguments=arguments,
-                    duration_ms=0,
-                    outcome="success",
-                    retention_until=now + timedelta(days=30),
                 )
             )
             return self._record(row)
@@ -250,7 +267,9 @@ class PersistentClientService:
     def revoke(self, client_id: UUID) -> ClientRecord:
         return self.transition(client_id, ClientStatus.REVOKED)
 
-    def bootstrap(self, client_id: UUID) -> BootstrapHandle:
+    def bootstrap(
+        self, client_id: UUID, actor: AuthenticatedPrincipal | None = None
+    ) -> BootstrapHandle:
         record = self._get(client_id)
         if record.status is ClientStatus.REVOKED:
             raise PermissionError("revoked clients cannot receive a bootstrap reference")
@@ -267,4 +286,30 @@ class PersistentClientService:
             metadata["bootstrapReference"] = handle.reference
             metadata["bootstrapExpiresAt"] = handle.expires_at.isoformat()
             row.record_metadata = metadata
+            if actor is not None:
+                binding, server = self._single_scope(
+                    session,
+                    session.scalars(
+                        select(ClientBindingRow).where(ClientBindingRow.client_id == client_id)
+                    ).all(),
+                )
+                # The reference is a credential handle: only its expiry is recorded.
+                session.add(
+                    management_audit_row(
+                        "client.bootstrap",
+                        workspace_id=row.workspace_id,
+                        issuer=actor.issuer,
+                        subject=actor.subject,
+                        arguments={
+                            "action": "client.bootstrap",
+                            "clientId": str(client_id),
+                            "expiresAt": handle.expires_at.isoformat(),
+                        },
+                        now=datetime.now(UTC),
+                        project_id=binding.project_id if binding else None,
+                        environment_id=server.environment_id if server else None,
+                        virtual_server_id=server.id if server else None,
+                        client_id=client_id,
+                    )
+                )
         return handle

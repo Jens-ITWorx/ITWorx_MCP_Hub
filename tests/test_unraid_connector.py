@@ -44,6 +44,35 @@ class UnraidConnectorTests(unittest.TestCase):
             self.assertNotEqual(token, secret)
             self.assertEqual(ServiceTokenVerifier(secret).verify(token), ("ludarium", "prod"))
 
+    def test_container_state_filter_covers_every_advertised_state(self) -> None:
+        connector = make_connector()
+        rows = [
+            {"containerRef": "web", "state": "running", "health": "healthy"},
+            {"containerRef": "api", "state": "running", "health": "unhealthy"},
+            {"containerRef": "job", "state": "exited", "health": "none"},
+        ]
+        seen: list[str | None] = []
+
+        def containers(_: ConnectorContext, state: str | None = None) -> dict[str, object]:
+            seen.append(state)
+            return {"items": rows}
+
+        connector.client.containers = containers
+
+        def refs(state: str | None) -> list[str]:
+            data = connector.container_list(make_context(), state=state)["data"]
+            return [item["containerRef"] for item in data["items"]]
+
+        self.assertEqual(refs(None), ["web", "api", "job"])
+        self.assertEqual(refs("all"), ["web", "api", "job"])
+        self.assertEqual(refs("running"), ["web", "api"])
+        self.assertEqual(refs("stopped"), ["job"])
+        self.assertEqual(refs("unhealthy"), ["api"])
+        with self.assertRaisesRegex(ValueError, "all, running, stopped, unhealthy"):
+            refs("paused")
+        # Docker rejects a filter on "all", "stopped" or "unhealthy".
+        self.assertEqual(set(seen), {None})
+
     def test_broker_backed_read_tools_and_source_metadata(self) -> None:
         connector = make_connector()
         context = make_context()

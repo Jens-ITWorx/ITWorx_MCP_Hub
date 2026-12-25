@@ -30,6 +30,7 @@ from services.control_api.auth.models import ManagementRole
 from services.control_api.contextforge.fake import FakeContextForge
 from services.control_api.contextforge.models import ContextForgeSettings
 from services.control_api.persistence import Base, create_engine_from_url, session_factory
+from services.runtime import control_api
 from services.runtime.control_api import build_app
 from services.runtime.state_sync import sync_runtime_state
 
@@ -65,6 +66,9 @@ def _login(client: TestClient, provider: FakeOIDCProvider) -> str:
     location = login_response.headers["location"]
     query = parse_qs(urlparse(location).query)
     code = provider.authorize(location)
+    client.cookies.update(
+        {k: v.value for k, v in SimpleCookie(login_response.headers["set-cookie"]).items()}
+    )
     callback_response = client.get(
         "/auth/callback",
         params={"code": code, "state": query["state"][0]},
@@ -320,14 +324,15 @@ def test_tool_readiness_validates_input_without_echoing_values(
 
 
 def test_tool_readiness_reports_cataloged_but_undeployed_connector_type(
-    role_sessions: dict[ManagementRole, RoleSession],
+    role_sessions: dict[ManagementRole, RoleSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delitem(control_api.CONNECTOR_GATEWAY_BY_TYPE, "unraid")
     response = role_sessions[ManagementRole.OPERATOR].post(
         "/api/tools/test",
         json={
             "project": "ludarium",
             "environment": "prod",
-            "tool": "deployment.project.status",
+            "tool": "unraid.host.status",
             "arguments": {},
         },
     )

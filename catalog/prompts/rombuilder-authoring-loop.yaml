@@ -62,8 +62,7 @@
       "rombuilder.chimera.build.start",
       "rombuilder.build.cancel",
       "rombuilder.candidate.get",
-      "rombuilder.playtest.status",
-      "project.status.get"
+      "rombuilder.playtest.status"
     ],
     "messages": [
       {

@@ -41,6 +41,7 @@ _EXPECTED_IMAGES = frozenset(
         "connector-mobilityops",
         "connector-projectbrain",
         "connector-stitch",
+        "connector-devrunbook",
         "connector-unraid",
         "contextforge",
         "control-api",

@@ -1,4 +1,4 @@
-"""Keep inherited Git configuration intact between Windows tests."""
+"""Keep tests off the production server and inherited Git configuration intact."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import sys
 from collections.abc import Iterator
 
 import pytest
+
 
 
 @pytest.fixture(autouse=True)

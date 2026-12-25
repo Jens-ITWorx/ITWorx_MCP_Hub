@@ -8,18 +8,20 @@ import stat
 import struct
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, cast
 
 import httpx
 import pytest
-from pypdf import PdfWriter
+from pypdf import PdfWriter, get_configuration
 from pypdf.generic import (
     DecodedStreamObject,
     DictionaryObject,
     NameObject,
 )
 
+from services.runtime import ingestion_files
 from services.runtime.ingestion_files import (
     ClamdScanner,
     FileIngestionError,
@@ -755,6 +757,31 @@ def test_enforces_pdf_page_and_extracted_text_limits(tmp_path: Path) -> None:
             await text_service.acquire([file_input(text_url)], actor=object())
 
     run(scenario())
+
+
+def test_every_pdf_stream_decoder_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active: dict[str, Any] = {}
+
+    def reader(*_args: Any, **_kwargs: Any) -> None:
+        active.update(asdict(get_configuration()))
+        raise ValueError
+
+    monkeypatch.setattr(ingestion_files, "PdfReader", reader)
+    limit = 1024 * 1024
+    with pytest.raises(FileIngestionError):
+        ingestion_files._extract_pdf(b"", make_policy(tmp_path, max_pdf_decompressed_bytes=limit))
+
+    # A pypdf upgrade can add a decoder with its own, far larger default. Text
+    # extraction never opens embedded files.
+    decoders = {
+        name: value
+        for name, value in active.items()
+        if name.endswith("_maximum_output_length") and not name.startswith("embedded_files")
+    }
+    assert "ascii85_maximum_output_length" in decoders
+    assert {name for name, value in decoders.items() if value > limit} == set()
 
 
 def test_docx_limits_reject_zip_bombs_and_relationship_overflow(tmp_path: Path) -> None:

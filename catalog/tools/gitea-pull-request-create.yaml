@@ -23,6 +23,7 @@
       "required": ["repositoryRef", "head", "base", "title"]
     },
     "outputSchema": {"type": "object"},
+    "attribution": {"repository": "repositoryRef", "branch": "head"},
     "limits": {"timeoutMs": 15000, "maxOutputBytes": 262144, "maxItems": 1},
     "redactionProfile": "metadata",
     "requiredScopes": ["project:{project}:write"]

@@ -943,6 +943,8 @@ def _extract_pdf(data: bytes, policy: FilePolicy) -> str:
         with _pdf_configuration(
             maximum_declared_stream_length=decompressed_limit,
             array_based_stream_maximum_output_length=decompressed_limit,
+            ascii85_maximum_output_length=decompressed_limit,
+            brotli_maximum_output_length=decompressed_limit,
             jbig2_maximum_output_length=decompressed_limit,
             lzw_maximum_output_length=decompressed_limit,
             run_length_maximum_output_length=decompressed_limit,

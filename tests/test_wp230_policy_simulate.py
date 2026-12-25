@@ -106,14 +106,14 @@ def test_deny_precedence_a_privileged_tool_name_is_denied_before_any_allow_check
 
 
 def test_missing_binding_denied_even_for_an_otherwise_valid_read_tool() -> None:
-    # project.status.get -> connectorType "control" -- ludarium/prod has no
+    # devrunbook.guidance.get -> connectorType "devrunbook" -- ludarium/prod has no
     # registered binding of that connector type (see catalog/projects/ludarium.yaml),
     # so binding_present is correctly derived False, and the engine's
     # top-level binding gate denies before any policy rule is even consulted.
     result = simulate_policy(
         CATALOG_ROOT,
         FakeClientLister([]),
-        {"project": "ludarium", "environment": "prod", "tool": "project.status.get"},
+        {"project": "ludarium", "environment": "prod", "tool": "devrunbook.guidance.get"},
         _principal(),
     )
     assert result["allowed"] is False
@@ -121,22 +121,22 @@ def test_missing_binding_denied_even_for_an_otherwise_valid_read_tool() -> None:
 
 
 def test_explicit_binding_present_override_is_honoured() -> None:
-    # The caller can override the catalog-derived default -- e.g. "what if
-    # this connector were bound" -- and get a real allow for it, still
-    # through the real engine (not a hardcoded response).
-    result = simulate_policy(
-        CATALOG_ROOT,
-        FakeClientLister([]),
-        {
-            "project": "ludarium",
-            "environment": "prod",
-            "tool": "project.status.get",
-            "bindingPresent": True,
-        },
-        _principal(),
-    )
-    assert result["allowed"] is True
-    assert result["reasonCode"] == "ALLOW_RULE"
+    # The caller can override the catalog-derived default -- e.g. "what if this
+    # connector were bound" -- and the real engine answers for that case.
+    def reason(tool: str, **override: bool) -> str:
+        result = simulate_policy(
+            CATALOG_ROOT,
+            FakeClientLister([]),
+            {"project": "ludarium", "environment": "prod", "tool": tool, **override},
+            _principal(),
+        )
+        assert result["allowed"] is (result["reasonCode"] == "ALLOW_RULE")
+        return str(result["reasonCode"])
+
+    assert reason("gitea.branch.list") == "ALLOW_RULE"
+    assert reason("gitea.branch.list", bindingPresent=False) == "MISSING_BINDING"
+    # A pretended binding does not widen what the project publishes.
+    assert reason("devrunbook.guidance.get", bindingPresent=True) == "DEFAULT_DENY"
 
 
 def test_unknown_project_is_denied_by_the_simulator_known_entity_check() -> None:

@@ -16,16 +16,13 @@
       "infra:unraid:read"
     ],
     "toolAllowPatterns": [
-      "project.status.get",
       "unraid.host.*",
       "unraid.storage.*",
       "unraid.container.list",
       "unraid.container.inspect",
       "unraid.container.health",
       "unraid.container.logs",
-      "unraid.network.list",
-      "observability.health.summary",
-      "observability.logs.search"
+      "unraid.network.list"
     ],
     "toolDenyPatterns": [
       "*.create",

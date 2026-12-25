@@ -23,6 +23,7 @@ OWNED_SERVICES = (
     "connector-projectbrain",
     "connector-appops",
     "connector-stitch",
+    "connector-devrunbook",
     "docker-read-broker",
     "observability-collector",
 )

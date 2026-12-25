@@ -147,6 +147,7 @@ def test_generated_compat_layer_preserves_readable_public_inputs_and_runtime_use
             **variables,
             "MODE": "controller-candidate",
             "BASE_USER": "10001:10001",
+            "ROOT": ROOT.as_posix(),
             "BASE_IMAGE": "fixture-contextforge:exact",
         },
         capture_output=True,
@@ -157,6 +158,8 @@ def test_generated_compat_layer_preserves_readable_public_inputs_and_runtime_use
     lines = result.stdout.splitlines()
     copies = [shlex.split(line) for line in lines if line.startswith("COPY ")]
     assert {row[-2] for row in copies} == {
+        "hub-runtime/run-single.sh",
+        "hub-runtime/one_worker.py",
         "contextforge-runtime-contract.json",
         "contextforge-entrypoint.sh",
         "contextforge-runtime-contract.py",
@@ -247,6 +250,12 @@ def _candidate_builder_fixture(tmp_path: Path) -> tuple[Path, dict[str, str], Pa
     for relative in (
         "scripts/build_contextforge_compat_image.sh",
         "scripts/contextforge_candidate_recipe.py",
+        "scripts/contextforge_lazy_providers.py",
+        "scripts/contextforge_inventory_columns.py",
+        "scripts/contextforge_install_runtime.py",
+        "infrastructure/images/contextforge/runtime.layer",
+        "services/native-runtime/one_worker.py",
+        "services/native-runtime/run-single.sh",
         "scripts/contextforge_runtime_contract.py",
         "infrastructure/images/contextforge/compat-image.env",
         "infrastructure/images/contextforge/runtime-contract.json",

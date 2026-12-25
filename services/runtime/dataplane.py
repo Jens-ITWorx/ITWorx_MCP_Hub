@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -14,10 +15,26 @@ import yaml  # type: ignore[import-untyped]
 from fastapi import FastAPI, Request, Response
 from sqlalchemy import select
 
-from packages.hub_policy import Governance, PolicyEngine, PolicyRule, SlidingWindowRateLimiter
+from packages.hub_observability import build_telemetry
+from packages.hub_policy import (
+    CatalogScope,
+    Governance,
+    PackScope,
+    PolicyEngine,
+    PolicyRule,
+    ProjectScope,
+    SlidingWindowRateLimiter,
+    ToolAttribution,
+    catalog_scope,
+)
+from packages.hub_policy.attribution import tool_attribution_from_spec
 from packages.hub_runtime import read_secret_file
 from services.control_api.auth import OIDCProviderClient, OIDCSettings, PrincipalMapper
-from services.control_api.auth.errors import InvalidToken, UnknownMachinePrincipal
+from services.control_api.auth.errors import (
+    InvalidToken,
+    ProviderUnavailable,
+    UnknownMachinePrincipal,
+)
 from services.control_api.auth.machine import MachineClientBinding
 from services.control_api.contextforge import ContextForgeClient, ContextForgeSettings
 from services.control_api.persistence import (
@@ -77,29 +94,101 @@ class JsonLineInvocationRecorder(InvocationRecorder):
 
 
 _LAST_SEEN_WRITE_INTERVAL_SECONDS = 60
+_HERMES_ADDON = Path("/etc/itworx/hermes-addon")
+
+
+def _catalog_documents(directory: Path) -> list[dict[str, Any]]:
+    documents: list[dict[str, Any]] = []
+    for path in sorted(directory.glob("*.yaml")):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(document, dict):
+            raise ValueError(f"catalog document is invalid: {path.name}")
+        documents.append(document)
+    return documents
+
+
+def _catalog_scope(catalog_root: Path) -> CatalogScope:
+    """Project scopes the read policy checks, including the Hermes add-on's."""
+    specs = _tool_specs(catalog_root)
+    scope = catalog_scope(
+        projects=_catalog_documents(catalog_root / "projects"),
+        packs=_catalog_documents(catalog_root / "capability-packs"),
+        connectors=_catalog_documents(catalog_root / "connectors"),
+        tools=specs,
+    )
+    # The add-on ships tools and a policy but no project document. Its project
+    # reaches exactly the tools it ships, on its own connector.
+    addon = [spec for spec in specs if spec.get("connectorType") == "hermes"]
+    if not addon or scope.project("hermes", "prod") is not None:
+        return scope
+    names = tuple(str(spec["canonicalName"]) for spec in addon)
+    pack = PackScope(risk_classes=frozenset(str(spec["riskClass"]) for spec in addon), allow=names)
+    return scope.with_projects(
+        {
+            ("hermes", "prod"): ProjectScope(
+                tool_patterns=names, connectors=frozenset({"hermes"}), packs=(pack,)
+            )
+        }
+    )
 
 
 def _policy_engine(catalog_root: Path) -> PolicyEngine:
     policies: list[PolicyRule] = []
-    for path in sorted((catalog_root / "policies").glob("*.yaml")):
+    for path in sorted((catalog_root / "policies").glob("*.yaml")) + sorted(
+        (_HERMES_ADDON / "policies").glob("045-hermes-tasks.yaml")
+    ):
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(document, dict):
             raise ValueError("policy catalog document is invalid")
         policies.append(PolicyRule.from_document(document))
     if not policies or not any(policy.slug == "global-deny" for policy in policies):
         raise ValueError("policy catalog must include global-deny")
-    return PolicyEngine(policies)
+    return PolicyEngine(policies, scope=_catalog_scope(catalog_root))
 
 
-def _tool_governance_metadata(catalog_root: Path) -> dict[str, tuple[str, str, str]]:
-    metadata: dict[str, tuple[str, str, str]] = {}
-    for path in sorted((catalog_root / "tools").glob("*.yaml")):
+def _tool_specs(catalog_root: Path) -> list[dict[str, Any]]:
+    specs: list[dict[str, Any]] = []
+    for path in sorted((catalog_root / "tools").glob("*.yaml")) + sorted(
+        (_HERMES_ADDON / "tools").glob("hermes-task-*.yaml")
+    ):
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(document, dict):
             raise ValueError("tool catalog document is invalid")
         spec = document.get("spec")
         if not isinstance(spec, dict):
             raise ValueError("tool catalog spec is invalid")
+        specs.append(spec)
+    return specs
+
+
+def _exposed_tool_names(spec: dict[str, Any]) -> tuple[str, ...]:
+    name = spec.get("canonicalName")
+    connector = spec.get("connectorType")
+    if not isinstance(name, str) or not name or not isinstance(connector, str) or not connector:
+        raise ValueError("tool governance metadata is incomplete")
+    published_name = f"itworx-{connector}-{name.replace('.', '-')}"
+    configured_names = spec.get("exposedNames", [])
+    if not isinstance(configured_names, list) or not all(
+        isinstance(item, str) for item in configured_names
+    ):
+        raise ValueError("tool governance exposed names are invalid")
+    return (name, published_name, *configured_names)
+
+
+def _tool_attribution(catalog_root: Path) -> dict[str, ToolAttribution]:
+    attribution: dict[str, ToolAttribution] = {}
+    for spec in _tool_specs(catalog_root):
+        mapping = tool_attribution_from_spec(spec)
+        if mapping is None:
+            continue
+        for exposed_name in _exposed_tool_names(spec):
+            attribution[exposed_name] = mapping
+    return attribution
+
+
+def _tool_governance_metadata(catalog_root: Path) -> dict[str, tuple[str, str, str]]:
+    metadata: dict[str, tuple[str, str, str]] = {}
+    for spec in _tool_specs(catalog_root):
         name = spec.get("canonicalName")
         connector = spec.get("connectorType")
         risk_class = spec.get("riskClass")
@@ -109,19 +198,23 @@ def _tool_governance_metadata(catalog_root: Path) -> dict[str, tuple[str, str, s
             raise ValueError("tool governance metadata is incomplete")
         if not isinstance(risk_class, str) or not risk_class:
             raise ValueError("tool governance metadata is incomplete")
-        published_name = f"itworx-{connector}-{name.replace('.', '-')}"
-        configured_names = spec.get("exposedNames", [])
-        if not isinstance(configured_names, list) or not all(
-            isinstance(item, str) for item in configured_names
-        ):
-            raise ValueError("tool governance exposed names are invalid")
-        for exposed_name in (name, published_name, *configured_names):
+        for exposed_name in _exposed_tool_names(spec):
             if exposed_name in metadata:
                 raise ValueError(f"duplicate tool governance metadata: {exposed_name}")
             metadata[exposed_name] = (connector, risk_class, name)
     if not metadata:
         raise ValueError("tool governance metadata is empty")
     return metadata
+
+
+def _non_idempotent_tools(catalog_root: Path) -> frozenset[str]:
+    """Every name of a tool that must never be sent twice for one request."""
+    return frozenset(
+        exposed_name
+        for spec in _tool_specs(catalog_root)
+        if spec.get("idempotent") is False
+        for exposed_name in _exposed_tool_names(spec)
+    )
 
 
 class DatabaseAliasSource:
@@ -136,11 +229,42 @@ class DatabaseAliasSource:
             )
             if workspace_id is None:
                 return ()
-            return SqlAlchemyAliasSource(
+            primary = SqlAlchemyAliasSource(
                 session,
                 workspace_id=workspace_id,
                 gateway_base_url=self.gateway_url,
             ).aliases()
+            if any(item.alias == "/mcp/hermes/prod" for item in primary):
+                return primary
+            if not (_HERMES_ADDON / "policies/045-hermes-tasks.yaml").is_file():
+                return primary
+            extra_id = session.scalar(
+                select(WorkspaceRow.id).where(
+                    WorkspaceRow.slug == "itworx-hermes", WorkspaceRow.status == "active"
+                )
+            )
+            if extra_id is None:
+                return primary
+            secondary = SqlAlchemyAliasSource(
+                session, workspace_id=extra_id, gateway_base_url=self.gateway_url
+            ).aliases()
+            return primary + tuple(
+                item
+                for item in secondary
+                if item.alias == "/mcp/hermes/prod"
+                and item.project_slug == "hermes"
+                and item.environment == "prod"
+            )
+
+
+def _unverified_issuer(token: str) -> str | None:
+    try:
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (IndexError, ValueError):
+        return None
+    issuer = claims.get("iss") if isinstance(claims, dict) else None
+    return issuer if isinstance(issuer, str) else None
 
 
 class DatabaseMachineAuthenticator:
@@ -158,6 +282,18 @@ class DatabaseMachineAuthenticator:
         self.providers = providers
         self.sessions = sessions
 
+    def _providers_for(self, token: str) -> tuple[OIDCProviderClient, ...]:
+        """The provider that claims to have issued the token, else every provider.
+
+        The unverified issuer only selects who checks the token; that provider
+        still verifies signature, issuer and audience.
+        """
+        issuer = _unverified_issuer(token)
+        matching = tuple(
+            provider for provider in self.providers if str(provider.settings.issuer) == issuer
+        )
+        return matching or self.providers
+
     def __call__(self, authorization_header: str | None) -> Any:
         if authorization_header is None:
             raise InvalidToken()
@@ -165,14 +301,18 @@ class DatabaseMachineAuthenticator:
         if match is None:
             raise InvalidToken()
         claims = None
-        for provider in self.providers:
+        unavailable: ProviderUnavailable | None = None
+        for provider in self._providers_for(match.group(1)):
             try:
                 claims = provider.validate_token(match.group(1))
                 break
             except InvalidToken:
                 continue
+            except ProviderUnavailable as error:
+                # Another provider may still know this token.
+                unavailable = error
         if claims is None:
-            raise InvalidToken()
+            raise unavailable or InvalidToken()
         with self.sessions() as session:
             client = session.scalar(
                 select(ClientRow).where(
@@ -222,7 +362,7 @@ class DemoAwareRateLimiter(SlidingWindowRateLimiter):
     """Applies a stricter shared ceiling to the one fixed demo client identity.
 
     Every other client_id behaves exactly as the base SlidingWindowRateLimiter
-    it subclasses — this only special-cases the demo client so Governance's
+    it subclasses â€” this only special-cases the demo client so Governance's
     `rate_limiter: SlidingWindowRateLimiter | None` type still holds.
     """
 
@@ -347,6 +487,9 @@ def build_app() -> FastAPI:
         settings=router_settings,
         governance=governance,
         tool_metadata=_tool_governance_metadata(catalog_root),
+        non_idempotent_tools=_non_idempotent_tools(catalog_root),
+        tool_attribution=_tool_attribution(catalog_root),
+        telemetry=build_telemetry("dataplane-router"),
         upstream_authorization=contextforge.authorization_header,
         identity_assertion=lambda project, environment, client_id, trace_id: identity_assertion(
             (intake_identity_key or b"") if project == "knowledge-hub" else connector_identity_key,

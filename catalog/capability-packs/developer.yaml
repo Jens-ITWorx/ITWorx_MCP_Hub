@@ -18,14 +18,11 @@
       "project:{project}:develop"
     ],
     "toolAllowPatterns": [
-      "project.status.get",
       "knowledge.*",
       "gitea.*.list",
       "gitea.repository.get",
       "gitea.code.search",
-      "gitea.file.read",
-      "deployment.project.status",
-      "deployment.stack.inspect"
+      "gitea.file.read"
     ],
     "toolDenyPatterns": [
       "*.delete",

@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { DashboardSnapshot } from "../src/contracts";
-import { actionInbox, aggregateTrend, alertDestination } from "../src/operator-data";
+import type { ConnectorDetailInfo, DashboardSnapshot } from "../src/contracts";
+import { actionInbox, aggregateTrend, alertDestination, currentReadiness } from "../src/operator-data";
+import type { RouteSignal } from "../src/signals";
 
 const snapshot: DashboardSnapshot = {
   generatedAt: "2026-10-01T10:00:00Z", staleAfterSeconds: 90,
   health: { hub: "healthy", gateway: "healthy", detail: "Available" },
   projects: [], connectors: [{ id: "gitea-alpha", name: "gitea", project: "alpha", state: "degraded", registrationState: "registered", readiness: { state: "unknown", detail: "Not probed", observedAt: null, source: "not-probed" }, detail: "Readiness failed" }],
-  denials: { count: 2, window: "24h", latestTool: "gitea.repository.get" },
+  denials: { count: 2, window: "last 24 hours", latestTool: "gitea.repository.get" },
   drift: { count: 1, projects: ["alpha"], known: true, detail: "Catalog differs" },
   activeClients: 1, backup: { state: "degraded", lastSuccessfulAt: null, detail: "No backup observed" },
   version: { application: "1.0.0", schema: "1" },
@@ -33,6 +34,51 @@ describe("operator signals", () => {
     const signals = actionInbox({ ...snapshot, drift: { ...snapshot.drift, known: false } }, true, false);
     expect(signals[0]?.subsystem).toBe("Freshness");
     expect(signals.find((signal) => signal.subsystem === "Catalog")?.status).toBe("unknown");
+  });
+});
+
+describe("policy gate signal", () => {
+  it("names the component that failed instead of the gateway detail", () => {
+    const health = { ...snapshot.health, hub: "unavailable" as const, hubDetail: "The policy router did not answer." };
+    const signal = actionInbox({ ...snapshot, health }, false, false).find((item) => item.subsystem === "Hub");
+    expect(signal).toMatchObject({ status: "unavailable", detail: "The policy router did not answer." });
+  });
+  it("says which period the denials cover", () => {
+    expect(actionInbox(snapshot, false, false).find((item) => item.subsystem === "Authorization")?.detail).toBe("2 in the last 24 hours · latest gitea.repository.get");
+  });
+});
+
+describe("connector readiness", () => {
+  const recorded: ConnectorDetailInfo["readiness"] = { reachable: true, status: "ready", detail: "Recorded", observedAt: "2026-10-01T09:00:00Z", source: "persisted" };
+  const route: RouteSignal = { id: "gitea", name: "gitea", type: "gitea", state: "unavailable", observed: true, source: "snapshot", observedAt: "2026-10-01T10:00:00Z", detail: "Probe failed", registered: true, tools: null };
+  it("keeps a current recorded observation", () => {
+    expect(currentReadiness(recorded, route)).toEqual(recorded);
+  });
+  it("shows the route reading when the recorded observation is missing or too old", () => {
+    for (const readiness of [{ ...recorded, stale: true, reachable: null }, { ...recorded, source: "unavailable" as const }]) {
+      expect(currentReadiness(readiness, route)).toMatchObject({ reachable: false, detail: "Probe failed", observedAt: "2026-10-01T10:00:00Z", source: "Background readiness probe" });
+    }
+  });
+  it("keeps the old observation when nothing newer was measured", () => {
+    const old = { ...recorded, stale: true, reachable: null };
+    expect(currentReadiness(old, { ...route, observed: false })).toEqual(old);
+    expect(currentReadiness(old, undefined)).toEqual(old);
+  });
+});
+
+describe("grouped route signals", () => {
+  const route = (id: string, state: "healthy" | "degraded" | "unavailable" | "unknown") => ({ ...snapshot.connectors[0]!, id, name: id, state });
+  it("groups several failing routes into one signal that opens the attention lens", () => {
+    const signals = actionInbox({ ...snapshot, connectors: [route("a", "unavailable"), route("b", "unavailable"), route("c", "unavailable"), route("d", "unavailable")] }, false, false);
+    const grouped = signals.filter((signal) => signal.subsystem === "Routes");
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]?.title).toBe("4 routes unavailable");
+    expect(grouped[0]?.detail).toBe("a, b, c and 1 more");
+    expect(grouped[0]?.href).toBe("/?lens=attention");
+  });
+  it("does not count routes nobody has measured as actionable", () => {
+    const signals = actionInbox({ ...snapshot, connectors: [route("a", "unknown"), route("b", "unknown")] }, false, false);
+    expect(signals.some((signal) => signal.subsystem === "a" || signal.subsystem === "Routes")).toBe(false);
   });
 });
 

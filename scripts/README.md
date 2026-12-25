@@ -6,13 +6,13 @@ Repository tooling. The verification and manifest scripts use only the Python st
 
 ```bash
 python scripts/verify.py           # the single quality gate
-python scripts/validate_pack.py --require-manifest
-python scripts/create_manifest.py  # refresh PACK_MANIFEST.json after changing tracked files
+python scripts/validate_pack.py
+python scripts/create_manifest.py  # write PACK_MANIFEST.json for HEAD (ignored by Git)
 python scripts/security_scan.py --output <path>
 python scripts/compose_release_check.py --compose infrastructure/compose/docker-compose.yml
 ```
 
-`validate_pack.py` checks catalog identities and cross-references, contract JSON syntax, forbidden generic tool patterns, obvious secrets and the checksum manifest. `PACK_MANIFEST.json` records the size and SHA-256 of every tracked file as `git archive` produces it, so a Windows and a Linux checkout of the same commit validate identically.
+`validate_pack.py` checks catalog identities and cross-references, contract JSON syntax, forbidden generic tool patterns and obvious secrets; with `--require-manifest` it also checks a generated `PACK_MANIFEST.json` against HEAD. `PACK_MANIFEST.json` records the size and SHA-256 of every tracked file as `git archive` produces it, so a Windows and a Linux checkout of the same commit validate identically. It is not committed (every pull request used to conflict on it): `export_release.py` writes it next to the source archive and `--verify` checks the archive against it.
 
 ## Production preflight and deployment
 
@@ -22,15 +22,8 @@ references, Docker networks, DNS expectations, and TCP reachability without
 printing secret values. It must be run with an external production env file;
 the repository `.env.example` is intentionally not sufficient.
 
-`tower_deploy.py` deploys Hub services straight to the Unraid host over SSH (set `TOWER_HOST` first) (plan, build,
-Trivy scan, backup, rollout with automatic rollback). It refuses to deploy
-`connector-gitea` with an empty merge-policy list while the live one has rows,
-and `refresh-merge-policies --yes` recomputes that list from the AppOps
-controller. See
-`docs/09-release/TOWER_DIRECT_DEPLOY.md`.
-
 `verify_demo_token_runtime.py` is a second, live-Docker read-only gate for the
-Fleet Ops demo token. Run it on Tower immediately before minting or revoking:
+Fleet Ops demo token. Run it on the Docker host immediately before minting or revoking:
 
 ```sh
 python scripts/verify_demo_token_runtime.py \
@@ -53,7 +46,7 @@ python -m scripts.verify_demo_token_flow \
   --revocations-file /srv/example/appdata/itworx-mcp-hub/config/demo-token-revocations.json
 ```
 
-On Tower, use the optional container profile instead of the host Python
+On the Docker host, use the optional container profile instead of the host Python
 runtime (which is intentionally not a project dependency environment):
 
 ```sh

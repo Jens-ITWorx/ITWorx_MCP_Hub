@@ -25,7 +25,12 @@ from .common import (
     load_json_environment,
     request_headers,
 )
-from .mcp_server import add_operational_routes, add_workflow_prompts, run_mcp
+from .mcp_server import (
+    ResilientMCPServer,
+    add_operational_routes,
+    add_workflow_prompts,
+    run_mcp,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -100,7 +105,7 @@ def build_connector() -> tuple[KnowledgeConnector, set[str]]:
 def build_server() -> MCPServer[Any]:
     connector, projects = build_connector()
     signing_key = load_connector_identity_key()
-    server: MCPServer[Any] = MCPServer(
+    server = ResilientMCPServer(
         "itworx-knowledge",
         title="ITWorx project knowledge connector",
         version="1.0.0",
@@ -169,6 +174,7 @@ def build_server() -> MCPServer[Any]:
     def project_summary(context: Context[Any, Any]) -> dict[str, Any]:
         return connector.project_summary(current(context))
 
+    server.use_catalog_contracts("knowledge")
     return server
 
 

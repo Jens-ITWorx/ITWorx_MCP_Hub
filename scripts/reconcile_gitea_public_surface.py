@@ -158,7 +158,7 @@ def _desired_state(
 
     # Canonicalize the managed Gitea gateway first. Then select the complete
     # virtual-server surface from ContextForge's global registry so tools from
-    # other managed gateways (for example project.status.get) are preserved.
+    # other managed gateways are preserved.
     client.ensure_canonical_tool_names(client.list_gateway_tools(gateway))
     tools = _global_tools(client)
     try:

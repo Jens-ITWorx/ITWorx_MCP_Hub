@@ -300,7 +300,7 @@ def main() -> int:
     parser.add_argument("--admin-email", required=True)
     parser.add_argument("--admin-password-file", type=Path, required=True)
     parser.add_argument("--output-token-file", type=Path, required=True)
-    parser.add_argument("--source-network", default="203.0.113.0/24")
+    parser.add_argument("--source-network", default="172.31.222.0/24")
     parser.add_argument("--token-name", default="itworx-mcp-hub-runtime-prod")
     parser.add_argument("--expires-days", type=int, default=365)
     parser.add_argument(

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import type { ManagementApiClient, ResourceKind, ResourceRecord } from "../contracts";
 import { ApiError, safeApiMessage } from "../api";
 import { availableNavigation, navigation, type NavigationItem } from "../navigation";
+import { workspaceLink } from "../routing";
+import { SystemMark } from "./SystemMark";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 
@@ -11,6 +13,7 @@ type DestinationOption = {
   label: string;
   description: string;
   icon: NavigationItem["icon"];
+  system?: string | null;
   source: "navigation" | "resource";
 };
 type DestinationGroup = { label: string; items: DestinationOption[] };
@@ -56,19 +59,21 @@ function searchFailure(errors: unknown[]): string | null {
 
 export function CommandMenu({
   open,
+  scope = "",
   api,
   canReadAudit,
   navigate,
   onClose,
 }: {
   open: boolean;
+  scope?: string;
   api: ManagementApiClient;
   canReadAudit: boolean;
   navigate: (next: string) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [activeIndex, setActiveIndex] = useState(-1);
+  const [activeId, setActiveId] = useState<string | null>(null);
   const [recentHrefs, setRecentHrefs] = useState<string[]>([]);
   const [search, setSearch] = useState<SearchState>(EMPTY_SEARCH);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -79,7 +84,7 @@ export function CommandMenu({
   useEffect(() => {
     if (!open) return;
     setQuery("");
-    setActiveIndex(-1);
+    setActiveId(null);
     const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => window.clearTimeout(focusTimer);
   }, [open]);
@@ -92,32 +97,35 @@ export function CommandMenu({
       return;
     }
 
-    let current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     setSearch({ query: term, status: "loading", results: {}, error: null });
-    const kinds = SEARCH_KINDS.filter((kind) => kind !== "audit" || canReadAudit);
+    const queue = SEARCH_KINDS.filter(kind => kind !== "audit" || canReadAudit);
     const timer = window.setTimeout(() => {
-      void Promise.all(kinds.map(async (kind) => {
-        try {
-          const page = await api.resource(kind, { filter: term, limit: 6 });
-          return { kind, rows: page.rows, error: null as unknown };
-        } catch (error) {
-          return { kind, rows: [] as ResourceRecord[], error };
+      const errors: unknown[] = [];
+      const results: SearchResults = {};
+      let remaining = queue.length;
+      // Fetch progressively. Group order is fixed and keyboard selection follows the record ID.
+      const next = async () => {
+        while (!signal.aborted) {
+          const kind = queue.shift();
+          if (!kind) return;
+          try {
+            const page = await api.resource(kind, { filter: term, limit: 6 }, signal);
+            results[kind] = page.rows.slice(0, 6);
+          } catch (error) {
+            errors.push(error);
+          }
+          if (signal.aborted) return;
+          remaining--;
+          setSearch({ query: term, status: remaining ? "loading" : "ready", results: { ...results }, error: searchFailure(errors) });
         }
-      })).then((outcomes) => {
-        if (!current) return;
-        const results: SearchResults = {};
-        const errors: unknown[] = [];
-        for (const outcome of outcomes) {
-          if (outcome.error) errors.push(outcome.error);
-          else results[outcome.kind] = outcome.rows.slice(0, 6);
-        }
-        setSearch({ query: term, status: "ready", results, error: searchFailure(errors) });
-        setActiveIndex(-1);
-      });
+      };
+      for (let worker = 0; worker < 3; worker++) void next();
     }, 250);
 
     return () => {
-      current = false;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [api, canReadAudit, open, query]);
@@ -141,7 +149,7 @@ export function CommandMenu({
     }
     result.push(...navigationGroups);
 
-    const hasCurrentSearch = search.query === normalizedQuery && search.status === "ready";
+    const hasCurrentSearch = search.query === normalizedQuery;
     if (normalizedQuery.length >= 2 && hasCurrentSearch) {
       for (const kind of SEARCH_KINDS) {
         if (kind === "audit" && !canReadAudit) continue;
@@ -153,8 +161,9 @@ export function CommandMenu({
             id: `resource:${kind}:${record.id}`,
             href: recordDestination(kind, record),
             label: record.name,
-            description: [record.project, record.summary].filter(Boolean).join(" · ") || ENTITY_LABELS[kind],
+            description: [record.project, record.summary].filter(Boolean).join(", ") || ENTITY_LABELS[kind],
             icon: iconForKind(kind),
+            system: kind === "tools" || kind === "connectors" ? record.connectorType : null,
             source: "resource" as const,
           })),
         });
@@ -164,6 +173,7 @@ export function CommandMenu({
   }, [allowedNavigation, canReadAudit, iconForKind, navigationGroups, normalizedQuery, recentHrefs, search]);
 
   const options = useMemo(() => groups.flatMap((group) => group.items), [groups]);
+  const activeIndex = options.findIndex(option => option.id === activeId);
   const activeOptionId = activeIndex >= 0 && activeIndex < options.length ? `quick-jump-option-${activeIndex}` : undefined;
 
   useEffect(() => {
@@ -176,18 +186,18 @@ export function CommandMenu({
       setRecentHrefs((current) => [option.href, ...current.filter((href) => href !== option.href)].slice(0, 4));
     }
     onClose();
-    navigate(option.href);
+    navigate(option.source === "navigation" ? workspaceLink(option.href, scope) : option.href);
   };
 
   const onInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowDown") {
       if (!options.length) return;
       event.preventDefault();
-      setActiveIndex((current) => (current + 1) % options.length);
+      setActiveId(options[(activeIndex + 1) % options.length]?.id ?? null);
     } else if (event.key === "ArrowUp") {
       if (!options.length) return;
       event.preventDefault();
-      setActiveIndex((current) => current <= 0 ? options.length - 1 : current - 1);
+      setActiveId(options[activeIndex <= 0 ? options.length - 1 : activeIndex - 1]?.id ?? null);
     } else if (event.key === "Enter" && activeIndex >= 0 && options[activeIndex]) {
       event.preventDefault();
       select(options[activeIndex]);
@@ -214,7 +224,7 @@ export function CommandMenu({
           aria-activedescendant={activeOptionId}
           value={query}
           onKeyDown={onInputKeyDown}
-          onChange={(event) => { setQuery(event.target.value); setActiveIndex(-1); }}
+          onChange={(event) => { setQuery(event.target.value); setActiveId(null); }}
           placeholder="Find projects, connectors, clients…"
           autoComplete="off"
         />
@@ -233,10 +243,10 @@ export function CommandMenu({
               aria-selected={activeIndex === index}
               className={activeIndex === index ? "command-result command-result-active" : "command-result"}
               key={item.id}
-              onMouseMove={() => setActiveIndex(index)}
+              onMouseMove={() => setActiveId(item.id)}
               onClick={() => select(item)}
             >
-              <span className="command-result-icon"><Icon name={item.icon} /></span>
+              <span className="command-result-icon">{item.system ? <SystemMark type={item.system} /> : <Icon name={item.icon} />}</span>
               <span><strong>{item.label}</strong><small>{item.description}</small></span>
               <Icon name="arrow" size={16} />
             </button>;

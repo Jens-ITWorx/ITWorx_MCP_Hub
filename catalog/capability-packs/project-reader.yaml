@@ -16,11 +16,11 @@
       "project:{project}:read"
     ],
     "toolAllowPatterns": [
-      "project.status.get",
       "knowledge.*",
       "gitea.capabilities.get",
       "gitea.connection.check",
       "gitea.selftest.run",
+      "gitea.repository.list",
       "gitea.repository.get",
       "gitea.repository.context",
       "gitea.repository.health",
@@ -53,9 +53,7 @@
       "gitea.portfolio.health",
       "gitea.portfolio.governance.preview",
       "gitea.portfolio.governance.verify",
-      "gitea.orchestration.plan",
-      "deployment.project.status",
-      "deployment.stack.inspect"
+      "gitea.orchestration.plan"
     ],
     "toolDenyPatterns": [
       "*.create",

@@ -63,10 +63,14 @@ test.describe("product-quality interaction and composition", () => {
       await expect(page.getByRole("region", { name: "Operational overview" })).toBeVisible();
       await expect(page.getByLabel("Governed MCP request path")).toBeVisible();
       if (viewport.width >= 768) {
-        const clippedLabels = await page.locator(".topology-target").evaluateAll((targets) => targets.filter((target) => {
-          const label = target.querySelector("text")!.getBoundingClientRect();
-          const box = target.querySelector("rect")!.getBoundingClientRect();
-          return label.right > box.right;
+        // Every registered system is drawn, and no name is cut off or spills
+        // out of its row.
+        const snapshot = await (await page.request.get("/api/dashboard")).json();
+        await expect(page.locator(".weave-system")).toHaveCount(snapshot.connectors.length);
+        const clippedLabels = await page.locator(".weave-system").evaluateAll((targets) => targets.filter((target) => {
+          const label = target.querySelector(".weave-name")!;
+          const box = target.getBoundingClientRect();
+          return label.scrollWidth > label.clientWidth + 1 || label.getBoundingClientRect().right > box.right;
         }).length);
         expect(clippedLabels).toBe(0);
       }
@@ -90,10 +94,9 @@ test.describe("product-quality interaction and composition", () => {
     await page.goto("/");
     const summary = page.getByRole("region", { name: "Operational overview" });
     await expect(summary.getByRole("heading", { name: "Snapshot out of date" })).toBeVisible();
-    const topology = summary.getByRole("figure", { name: "Governed MCP request path" });
-    await expect(topology.locator("figcaption")).toContainText("Policy gate unknown · Gateway unknown · 0 registered routes");
-    await expect(topology.locator(".topology-target")).toHaveCount(0);
-    await expect(topology.locator(".topology-mobile-targets").locator("span")).toHaveCount(0);
+    const map = summary.getByRole("figure", { name: "Governed MCP request path" });
+    await expect(map.locator("figcaption")).toContainText("Policy gate unknown · Gateway unknown · 0 registered routes");
+    await expect(map.locator(".weave-system")).toHaveCount(0);
   });
 
   test("catalog, operations and onboarding remain workable beyond the dashboard", async ({ page }, testInfo) => {

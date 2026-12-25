@@ -224,7 +224,10 @@ def _plan(
                 )
             )
         }
-        if set(servers) != {item["slug"] for item in definitions}:
+        # A server that left the catalog stays behind, disabled, and serves nothing.
+        slugs = {item["slug"] for item in definitions}
+        servers = {slug: item for slug, item in servers.items() if item.enabled or slug in slugs}
+        if set(servers) != slugs:
             _reject("unregistered_route")
         db_scope = {
             "workspace": str(row.workspace_id),

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import io
 import json
 import tempfile
 import time
 import unittest
+import unittest.mock
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -17,7 +19,15 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import AnyHttpUrl, TypeAdapter
 
-from packages.hub_policy import Decision, Governance, InMemoryAuditLog, PolicyEngine, PolicyRule
+from packages.hub_observability import Telemetry
+from packages.hub_policy import (
+    Decision,
+    Governance,
+    InMemoryAuditLog,
+    PolicyEngine,
+    PolicyRule,
+    ToolAttribution,
+)
 from services.control_api.auth.models import AuthenticatedPrincipal, PrincipalKind
 from services.dataplane_router import (
     AliasRecord,
@@ -30,6 +40,7 @@ from services.dataplane_router import (
     build_router,
 )
 from services.dataplane_router.authz import AliasAuthorizer
+from services.runtime.dataplane import _non_idempotent_tools
 
 
 class StaticAuthenticator:
@@ -806,6 +817,315 @@ class DataplaneRouterTests(unittest.TestCase):
         self.assertEqual(audit.events[1].outcome, "denied")
         asyncio.run(proxy.close())
 
+    def test_arguments_are_measured_and_fingerprinted_but_not_kept(self) -> None:
+        audit = InMemoryAuditLog()
+        rule = PolicyRule(
+            slug="allow-small-writes",
+            project="gitea-all",
+            priority=50,
+            description="Allow the bounded Gitea write set.",
+            match={"riskClasses": ["R2"]},
+            conditions={"maxArgumentBytes": 200},
+            decision=Decision.ALLOW_IF_CONDITIONS,
+        )
+        proxy = DataplaneProxy(
+            AliasRegistry(StaticAliasSource((record(self.client_id, project="gitea-all"),))),
+            self.authenticator,
+            governance=Governance(PolicyEngine((rule,)), audit),
+            tool_metadata={"gitea.branch.create": ("gitea", "R2")},
+            transport=httpx.MockTransport(self.connector.handle),
+            identity_assertion=lambda project, environment, client_id, trace_id: "signed-fixture",
+        )
+        app = FastAPI()
+        app.include_router(build_router(proxy))
+        client = TestClient(app)
+
+        def call(arguments: dict[str, str]) -> int:
+            response = client.post(
+                "/mcp/gitea-all/prod",
+                headers={"Authorization": "Bearer token"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "gitea.branch.create", "arguments": arguments},
+                },
+            )
+            return response.status_code
+
+        statuses = [
+            call({"branch": "feature-one"}),
+            call({"branch": "feature-two"}),
+            call({"branch": "feature-one"}),
+            call({"branch": "x" * 300}),
+        ]
+
+        self.assertEqual(statuses, [200, 200, 200, 403])
+        one, two, again, _ = (event.arguments_hash for event in audit.events)
+        self.assertNotEqual(one, two)
+        self.assertEqual(one, again)
+        self.assertNotIn("feature-one", audit.events[0].model_dump_json())
+        issuer = self.authenticator("Bearer token").issuer
+        self.assertEqual({event.principal_issuer for event in audit.events}, {issuer})
+        self.assertEqual(len(self.connector.requests), 3)
+        asyncio.run(proxy.close())
+
+    def test_failed_identity_check_is_retryable_and_not_a_login_problem(self) -> None:
+        def unavailable(header: str | None) -> AuthenticatedPrincipal:
+            raise ConnectionError("identity provider or database is down")
+
+        proxy = DataplaneProxy(
+            AliasRegistry(StaticAliasSource((record(self.client_id),))),
+            unavailable,
+            transport=httpx.MockTransport(self.connector.handle),
+        )
+        app = FastAPI()
+        app.include_router(build_router(proxy))
+        response = TestClient(app).post(
+            "/mcp/ludarium/prod", headers={"Authorization": "Bearer token"}, content=b"{}"
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["error"]["code"], "AUTHENTICATION_UNAVAILABLE")
+        self.assertTrue(response.json()["error"]["retryable"])
+        self.assertEqual(len(self.connector.requests), 0)
+        asyncio.run(proxy.close())
+
+    def test_tool_errors_inside_http_200_are_audited_as_errors(self) -> None:
+        cases = (
+            (
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "error": {"code": -32050, "message": "x", "data": {"code": "GITEA_NOT_FOUND"}},
+                },
+                "application/json",
+                ("error", "GITEA_NOT_FOUND"),
+            ),
+            (
+                {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "bad"}},
+                "application/json",
+                ("error", "JSONRPC_-32602"),
+            ),
+            (
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "isError": True,
+                        "content": [{"type": "text", "text": "repository is not registered"}],
+                    },
+                },
+                "text/event-stream",
+                ("error", "TOOL_ERROR"),
+            ),
+            (
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "isError": True,
+                        "structuredContent": {"code": "GITEA_ACCESS_DENIED"},
+                    },
+                },
+                "application/json",
+                ("error", "GITEA_ACCESS_DENIED"),
+            ),
+            (
+                {"jsonrpc": "2.0", "id": 1, "result": {"content": []}},
+                "text/event-stream",
+                ("success", None),
+            ),
+        )
+        for body, content_type, expected in cases:
+            with self.subTest(body=body, content_type=content_type):
+                encoded = json.dumps(body).encode()
+                if content_type == "text/event-stream":
+                    encoded = b"event: message\ndata: " + encoded + b"\n\n"
+
+                def handle(
+                    request: httpx.Request,
+                    encoded: bytes = encoded,
+                    content_type: str = content_type,
+                ) -> httpx.Response:
+                    return httpx.Response(
+                        200, content=encoded, headers={"content-type": content_type}
+                    )
+
+                audit = InMemoryAuditLog()
+                governance = Governance(
+                    PolicyEngine(
+                        (
+                            PolicyRule(
+                                slug="allow-all",
+                                priority=10,
+                                description="Allow everything in this test.",
+                                match={},
+                                decision=Decision.ALLOW,
+                            ),
+                        )
+                    ),
+                    audit,
+                )
+                registry = AliasRegistry(
+                    StaticAliasSource((record(self.client_id, project="gitea-all"),))
+                )
+                proxy = DataplaneProxy(
+                    registry,
+                    self.authenticator,
+                    governance=governance,
+                    tool_metadata={"gitea.repository.get": ("gitea", "R1")},
+                    transport=httpx.MockTransport(handle),
+                    identity_assertion=lambda project, environment, client_id, trace_id: "s",
+                )
+                app = FastAPI()
+                app.include_router(build_router(proxy))
+                response = TestClient(app).post(
+                    "/mcp/gitea-all/prod",
+                    headers={"Authorization": "Bearer token"},
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": "gitea.repository.get", "arguments": {}},
+                    },
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual((audit.events[-1].outcome, audit.events[-1].error_code), expected)
+                asyncio.run(proxy.close())
+
+    def test_metrics_endpoint_requires_configured_token(self) -> None:
+        telemetry = Telemetry("dataplane-router", stream=io.StringIO())
+        proxy = DataplaneProxy(
+            self.registry,
+            self.authenticator,
+            recorder=self.recorder,
+            transport=httpx.MockTransport(self.connector.handle),
+            settings=RouterSettings(max_body_bytes=1024, max_response_bytes=4096),
+            identity_assertion=lambda project, environment, client_id, trace_id: "signed",
+            telemetry=telemetry,
+        )
+        app = FastAPI()
+        app.include_router(build_router(proxy))
+        client = TestClient(app)
+        client.post(
+            "/mcp/ludarium/prod",
+            headers={"Authorization": "Bearer token"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        client.post(
+            "/mcp/ludarium/prod",
+            headers={"Authorization": "Bearer token"},
+            json={"jsonrpc": "2.0", "id": 2, "method": "made/up-method"},
+        )
+        with unittest.mock.patch.dict("os.environ", {"HUB_METRICS_TOKEN": ""}):
+            self.assertEqual(
+                client.get("/metrics", headers={"Authorization": "Bearer x"}).status_code, 404
+            )
+        with unittest.mock.patch.dict("os.environ", {"HUB_METRICS_TOKEN": "t"}):
+            self.assertEqual(
+                client.get("/metrics", headers={"Authorization": "Bearer x"}).status_code, 404
+            )
+            self.assertEqual(client.get("/metrics").status_code, 404)
+            response = client.get("/metrics", headers={"Authorization": "Bearer t"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            'itworx_requests_total{operation="mcp.tools/list",status="ok"} 1', response.text
+        )
+        self.assertIn('operation="mcp.other"', response.text)
+        self.assertNotIn("made/up-method", response.text)
+        asyncio.run(proxy.close())
+
+    def _attribution_proxy(
+        self, *, deny: bool
+    ) -> tuple[TestClient, InMemoryAuditLog, DataplaneProxy]:
+        audit = InMemoryAuditLog()
+        governance = Governance(
+            PolicyEngine(
+                (
+                    PolicyRule(
+                        slug="branch-create",
+                        project="gitea-all",
+                        priority=50,
+                        description="Allow or deny branch creation for the attribution fixture.",
+                        match={"project": "gitea-all", "toolPatterns": ["gitea.branch.create"]},
+                        decision=Decision.DENY if deny else Decision.ALLOW,
+                        terminal=True,
+                    ),
+                )
+            ),
+            audit,
+        )
+        registry = AliasRegistry(StaticAliasSource((record(self.client_id, project="gitea-all"),)))
+        proxy = DataplaneProxy(
+            registry,
+            self.authenticator,
+            governance=governance,
+            tool_metadata={"gitea.branch.create": ("gitea", "R2")},
+            tool_attribution={
+                "gitea.branch.create": ToolAttribution(
+                    repository="repositoryRef", branch="branch", pull_request="number"
+                )
+            },
+            transport=httpx.MockTransport(self.connector.handle),
+            identity_assertion=lambda project, environment, client_id, trace_id: "signed-fixture",
+        )
+        app = FastAPI()
+        app.include_router(build_router(proxy))
+        return TestClient(app), audit, proxy
+
+    def _call_branch_create(self, client: TestClient, arguments: object) -> httpx.Response:
+        return client.post(
+            "/mcp/gitea-all/prod",
+            headers={"Authorization": "Bearer token"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "gitea.branch.create", "arguments": arguments},
+            },
+        )
+
+    def test_tool_call_audit_carries_work_attribution(self) -> None:
+        client, audit, proxy = self._attribution_proxy(deny=False)
+        response = self._call_branch_create(
+            client, {"repositoryRef": "hub", "branch": "feat/x", "fromRef": "main"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(audit.events[0].repository_ref, "hub")
+        self.assertEqual(audit.events[0].branch, "feat/x")
+        self.assertEqual(
+            audit.events[0].sanitized_arguments,
+            {"method": "POST", "mcpMethod": "tools/call", "mcpName": "gitea.branch.create"},
+        )
+        asyncio.run(proxy.close())
+
+    def test_denied_tool_call_still_carries_attribution(self) -> None:
+        client, audit, proxy = self._attribution_proxy(deny=True)
+        response = self._call_branch_create(
+            client, {"repositoryRef": "hub", "branch": "feat/x", "fromRef": "main"}
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(audit.events[0].outcome, "denied")
+        self.assertEqual(audit.events[0].repository_ref, "hub")
+        asyncio.run(proxy.close())
+
+    def test_oversized_pull_request_keeps_denial_audited(self) -> None:
+        client, audit, proxy = self._attribution_proxy(deny=True)
+        response = self._call_branch_create(client, {"repositoryRef": "hub", "number": 2**63})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(len(audit.events), 1)
+        self.assertEqual(audit.events[0].repository_ref, "hub")
+        self.assertIsNone(audit.events[0].pull_request)
+        asyncio.run(proxy.close())
+
+    def test_non_object_arguments_yield_no_attribution(self) -> None:
+        client, audit, proxy = self._attribution_proxy(deny=False)
+        response = self._call_branch_create(client, ["x"])
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(audit.events[0].repository_ref)
+        self.assertIsNone(audit.events[0].branch)
+        asyncio.run(proxy.close())
+
     def test_contextforge_published_tool_name_uses_canonical_policy_identity(self) -> None:
         audit = InMemoryAuditLog()
         governance = Governance(
@@ -1363,6 +1683,44 @@ class DataplaneRouterTests(unittest.TestCase):
             self.assertEqual(response.json()["error"]["code"], "RESULT_TOO_LARGE")
         finally:
             asyncio.run(proxy.close())
+
+    def test_read_class_tool_that_starts_work_is_sent_once(self) -> None:
+        calls: list[str] = []
+
+        async def unavailable(request: httpx.Request) -> httpx.Response:
+            calls.append(json.loads(await request.aread())["params"]["name"])
+            return httpx.Response(503, request=request)
+
+        proxy = DataplaneProxy(
+            self.registry,
+            self.authenticator,
+            transport=httpx.MockTransport(unavailable),
+            tool_metadata={
+                "gitea.repository.get": ("gitea", "R1"),
+                "devrunbook.guidance.get": ("devrunbook", "R1"),
+            },
+            non_idempotent_tools=_non_idempotent_tools(
+                Path(__file__).resolve().parents[1] / "catalog"
+            ),
+            identity_assertion=lambda project, environment, client_id, trace_id: "signed",
+        )
+        app = FastAPI()
+        app.include_router(build_router(proxy))
+        with TestClient(app) as client:
+            for name in ("gitea.repository.get", "devrunbook.guidance.get"):
+                client.post(
+                    "/mcp/ludarium/prod",
+                    headers={"Authorization": "Bearer opaque-token"},
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": {}},
+                    },
+                )
+        self.assertEqual(calls.count("gitea.repository.get"), 2)
+        self.assertEqual(calls.count("devrunbook.guidance.get"), 1)
+        asyncio.run(proxy.close())
 
     def test_late_stream_failure_never_retries_r3_mutation(self) -> None:
         class FailingStream(httpx.AsyncByteStream):

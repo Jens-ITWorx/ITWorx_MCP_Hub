@@ -33,7 +33,19 @@ class FakeBrokerClient:
         self._check("storage")
         return {
             "items": [
-                {"name": "appdata", "driver": "local", "usageBytes": 1024, "capacityBytes": 4096}
+                {
+                    "storageRef": "appdata",
+                    "label": "appdata",
+                    "mountClass": "other",
+                    "totalBytes": 4096,
+                    "usedBytes": 1024,
+                    "availableBytes": 3072,
+                    "status": "available",
+                    "name": "appdata",
+                    "driver": "local",
+                    "usageBytes": 1024,
+                    "capacityBytes": 4096,
+                }
             ]
         }
 
@@ -43,8 +55,10 @@ class FakeBrokerClient:
             "items": [
                 {
                     "containerRef": "ludarium-web",
+                    "service": "web",
                     "name": "ludarium-web",
                     "image": "web:1",
+                    "imageDigest": None,
                     "state": state or "running",
                     "health": "healthy",
                     "startedAt": "2026-08-01T10:00:00Z",
@@ -62,7 +76,16 @@ class FakeBrokerClient:
 
     def health(self, context: ConnectorContext, registered_id: str) -> dict[str, Any]:
         self._check("health")
-        return {"status": "healthy", "running": True, "restartCount": 2}
+        return {
+            "containerRef": registered_id,
+            "state": "running",
+            "health": "healthy",
+            "failingStreak": 0,
+            "lastChecks": [],
+            "status": "healthy",
+            "running": True,
+            "restartCount": 2,
+        }
 
     def logs(
         self,
@@ -90,6 +113,8 @@ class FakeBrokerClient:
                     "networkRef": "network-1",
                     "driver": "bridge",
                     "scope": "local",
+                    "internal": False,
+                    "attachedRegisteredContainers": 1,
                 }
             ]
         }

@@ -2,8 +2,10 @@
 
 ## Supported revisions
 
-- primary: `2026-07-28`;
-- compatibility: `2025-11-25` and earlier revisions supported by ContextForge/SDK v2.
+- in use: `2025-11-25`, negotiated by ContextForge 1.0.5 for every client;
+- target: `2026-07-28`. The connectors (SDK v2) and the router accept it, but the
+  gateway between them does not, so the Hub does not announce it yet;
+- earlier revisions as far as ContextForge and SDK v2 support them.
 
 ## Transports
 

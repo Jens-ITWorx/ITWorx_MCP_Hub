@@ -13,7 +13,6 @@ export function AuthGateway() {
     <section className="auth-layout" aria-labelledby="auth-heading">
       <div className="auth-copy">
         <Brand compact />
-        <p className="eyebrow">Secure management access</p>
         <h1 id="auth-heading">Inspect your governed MCP estate.</h1>
         <p className="auth-lead">One operational view for project tools, connector health, policy decisions and audited client access.</p>
         <div className="auth-actions">
@@ -26,10 +25,9 @@ export function AuthGateway() {
         </dl>
       </div>
       <div className="auth-visual" aria-label="How governed MCP access works">
-        <div className="auth-visual-intro"><p className="eyebrow">Request path</p></div>
         <h2>Capability access without infrastructure exposure.</h2>
         <p>Requests move through explicit identity, policy and project boundaries before reaching a purpose-built connector.</p>
-        <McpTopology compact />
+        <McpTopology />
         <div className="auth-boundary"><strong>Infrastructure stays behind the boundary</strong><span>No Docker socket, broad filesystem, unrestricted SQL or reusable source credentials reach the client.</span></div>
       </div>
     </section>

@@ -7,7 +7,7 @@
   },
   "spec": {
     "priority": 40,
-    "description": "Allow R0/R1 calls only when scope, capability pack, connector binding, input budget and output policy all pass.",
+    "description": "Allow R0/R1 calls only when the project publishes the tool, one of its capability packs covers it and its connector is bound in that environment. Connectors validate input; the router bounds and redacts output.",
     "match": {
       "riskClasses": [
         "R0",
@@ -17,10 +17,7 @@
     "conditions": {
       "requireScope": true,
       "requireCapabilityPack": true,
-      "requireConnectorBinding": true,
-      "requireInputValidation": true,
-      "requireOutputValidation": true,
-      "requireRedaction": true
+      "requireConnectorBinding": true
     },
     "decision": "allow_if_conditions",
     "terminal": true

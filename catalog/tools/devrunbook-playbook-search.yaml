@@ -1,0 +1,52 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "ToolManifest",
+  "metadata": {
+    "name": "Devrunbook Playbook Search",
+    "slug": "devrunbook-playbook-search"
+  },
+  "spec": {
+    "canonicalName": "devrunbook.playbook.search",
+    "version": "1.0.0",
+    "connectorType": "devrunbook",
+    "description": "Search the DevRunbook playbook catalog (built-in and workspace playbooks) by free text and optional category. Returns ranked summaries with the reasons each one matched. Use get_playbook for inputs, workflow and checks.",
+    "riskClass": "R1",
+    "readOnly": true,
+    "idempotent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "query": {
+          "description": "Free-text search",
+          "type": "string",
+          "maxLength": 200
+        },
+        "category": {
+          "description": "Category such as bugfixing, audits or feature-implementation",
+          "type": "string",
+          "maxLength": 80
+        },
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    },
+    "limits": {
+      "timeoutMs": 30000,
+      "maxOutputBytes": 262144,
+      "maxItems": 100
+    },
+    "redactionProfile": "documents",
+    "requiredScopes": [
+      "project:{project}:read"
+    ]
+  }
+}

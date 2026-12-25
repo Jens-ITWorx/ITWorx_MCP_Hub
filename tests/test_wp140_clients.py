@@ -69,7 +69,11 @@ def test_stdio_bridge_allows_bounded_mcp_methods_without_token_output() -> None:
     bridge = StdioBridge(endpoint="https://mcp.example.com/mcp/ludarium/prod")
     output = tuple(
         bridge.forward(
-            ['{"jsonrpc":"2.0","id":1,"method":"tools/list"}', '{"method":"exec"}', "not-json"],
+            [
+                '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+                '{"jsonrpc":"2.0","id":"a","method":"exec"}',
+                "not-json",
+            ],
             transport,
             environ={"ITWORX_MCP_ACCESS_TOKEN": "fixture-token"},
         )

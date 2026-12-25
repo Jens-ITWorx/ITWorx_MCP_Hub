@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode, urljoin
@@ -17,6 +19,13 @@ from .errors import InvalidToken, ProviderUnavailable, TokenExchangeError
 from .models import TokenSet, ValidatedClaims
 
 _JWKS_FORCED_COOLDOWN_SECONDS = 10.0
+# When a refresh fails, the last verified discovery document and signing keys stay
+# usable until they are this old, so an unreachable provider does not reject every
+# token at once. Past that age validation fails closed.
+_MAX_STALE_SECONDS = 3600.0
+# While the provider fails, one caller per interval tries the network; the others use
+# the cache or fail at once instead of each waiting for a timeout.
+_REFRESH_RETRY_SECONDS = 10.0
 
 
 class DiscoveryDocument(BaseModel):
@@ -45,7 +54,11 @@ class DiscoveryDocument(BaseModel):
 
 
 class OIDCProviderClient:
-    """Provider client with bounded discovery/JWKS caches and one rotation retry."""
+    """Provider client with bounded discovery/JWKS caches and one rotation retry.
+
+    ``validate_token`` raises ``InvalidToken`` for a credential this provider rejects, and
+    ``ProviderUnavailable`` when it cannot tell because the provider does not answer.
+    """
 
     def __init__(
         self,
@@ -63,6 +76,8 @@ class OIDCProviderClient:
         self._jwks: dict[str, dict[str, Any]] = {}
         self._jwks_loaded = 0.0
         self._jwks_forced_at = float("-inf")
+        self._refresh_failed_at = float("-inf")
+        self._refresh_lock = threading.RLock()
 
     def close(self) -> None:
         self._client.close()
@@ -78,14 +93,41 @@ class OIDCProviderClient:
             raise ProviderUnavailable()
         return value
 
-    def discover(self, *, force: bool = False) -> DiscoveryDocument:
-        now = time.monotonic()
-        if (
-            self._discovery is not None
-            and not force
-            and now - self._discovery_loaded < self._cache_ttl_seconds
-        ):
+    def _recently_failed(self) -> bool:
+        return time.monotonic() - self._refresh_failed_at < _REFRESH_RETRY_SECONDS
+
+    def _refresh[T](self, fetch: Callable[[], T], cached: T | None) -> T:
+        """Run one refresh at a time; fall back to ``cached`` when it cannot succeed now."""
+        if not self._refresh_lock.acquire(blocking=cached is None):
+            assert cached is not None
+            return cached
+        try:
+            if self._recently_failed():
+                raise ProviderUnavailable()
+            try:
+                return fetch()
+            except ProviderUnavailable:
+                self._refresh_failed_at = time.monotonic()
+                raise
+        except ProviderUnavailable:
+            if cached is None:
+                raise
+            return cached
+        finally:
+            self._refresh_lock.release()
+
+    def discover(self) -> DiscoveryDocument:
+        age = time.monotonic() - self._discovery_loaded
+        if self._discovery is not None and age < self._cache_ttl_seconds:
             return self._discovery
+        return self._refresh(
+            self._fetch_discovery, self._discovery if age < _MAX_STALE_SECONDS else None
+        )
+
+    def _fetch_discovery(self) -> DiscoveryDocument:
+        now = time.monotonic()
+        if self._discovery is not None and now - self._discovery_loaded < self._cache_ttl_seconds:
+            return self._discovery  # Another caller refreshed while this one waited.
         configured_issuer = str(self.settings.issuer)
         discovery_base = configured_issuer.rstrip("/") + "/"
         raw = self._request_json("GET", urljoin(discovery_base, ".well-known/openid-configuration"))
@@ -108,9 +150,18 @@ class OIDCProviderClient:
         return document
 
     def _load_jwks(self, *, force: bool = False) -> dict[str, dict[str, Any]]:
-        now = time.monotonic()
-        if self._jwks and not force and now - self._jwks_loaded < self._cache_ttl_seconds:
+        if force:
+            # The cached keys are known not to hold the wanted key: never fall back to them.
+            return self._refresh(self._fetch_jwks, None)
+        age = time.monotonic() - self._jwks_loaded
+        if self._jwks and age < self._cache_ttl_seconds:
             return self._jwks
+        return self._refresh(
+            self._fetch_jwks, self._jwks if self._jwks and age < _MAX_STALE_SECONDS else None
+        )
+
+    def _fetch_jwks(self) -> dict[str, dict[str, Any]]:
+        now = time.monotonic()
         document = self.discover()
         raw = self._request_json("GET", str(document.jwks_uri))
         keys = raw.get("keys")
@@ -170,8 +221,13 @@ class OIDCProviderClient:
             raise InvalidToken()
         try:
             header = jwt.get_unverified_header(token)
+            issuer = jwt.decode(token, options={"verify_signature": False}).get("iss")
         except jwt.PyJWTError as exc:
             raise InvalidToken() from exc
+        # Another provider's token can never validate here (the issuer is checked again
+        # below, after the signature), so refuse it without depending on this provider.
+        if issuer != str(self.settings.issuer):
+            raise InvalidToken()
         algorithm = header.get("alg")
         document = self.discover()
         kid = header.get("kid")
@@ -194,6 +250,9 @@ class OIDCProviderClient:
             keys = self._load_jwks(force=True)
             key = keys.get(kid)
         if key is None:
+            if self._recently_failed():
+                # The key may be a rotation this provider could not tell us about.
+                raise ProviderUnavailable()
             raise InvalidToken()
         try:
             signing_key = jwt.PyJWK.from_dict(key).key

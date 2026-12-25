@@ -24,6 +24,7 @@ def _contextforge_service() -> dict[str, Any]:
         "image": preflight.CONTEXTFORGE_PRODUCTION_IMAGE,
         "pull_policy": "never",
         "volumes": [
+            "../images/contextforge/single-worker.conf:/app/gunicorn.config.py:ro",
             "../images/contextforge/entrypoint.sh:/opt/itworx/contextforge-entrypoint.sh:ro",
             (
                 "../images/contextforge/runtime-contract.json:"

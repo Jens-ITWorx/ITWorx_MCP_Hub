@@ -4,11 +4,11 @@ import base64
 import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import stat
 import threading
-import time
 from collections.abc import AsyncIterator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -23,13 +23,16 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, s
 from fastapi.responses import JSONResponse
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select, text
+from sqlalchemy import String, func, literal_column, or_, select, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.sql import ColumnElement
 
 from packages.hub_clients import ClientKind, ClientRecord, ClientStatus
 from packages.hub_policy import Decision, Governance, PolicyDenied, PolicySimulator
+from packages.hub_policy.audit import audit_retention_until
 from services.control_api.auth import BFFService, OIDCProviderClient, OIDCSettings, PrincipalMapper
-from services.control_api.auth.errors import AuthError
+from services.control_api.auth.errors import AuthError, SessionExpired
 from services.control_api.auth.models import AuthenticatedPrincipal, PrincipalKind
 from services.control_api.auth.router import build_auth_router
 from services.control_api.authz import InsufficientRole, check_role
@@ -48,9 +51,11 @@ from services.control_api.persistence.models import (
     WorkspaceRow,
 )
 
-from .audit import SqlAlchemyAuditLog
+from .analytics_export import build_analytics_app
+from .audit import SqlAlchemyAuditLog, management_audit_row
 from .client_service import PersistentClientService
 from .common import hub_database_url, identity_assertion, load_connector_identity_key, run_asgi
+from .component_health import ComponentMonitor
 from .dataplane import _policy_engine
 from .platform_operations import appops_readiness
 from .project_reconcile import ProjectReconcileError, apply_project, preview_project
@@ -67,6 +72,8 @@ from .rombuilder_activation_admission import (
 )
 from .state_sync import CONNECTOR_GATEWAYS, reconcile_runtime_state
 from .synthetic_monitor import AppOpsSyntheticMonitor
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ClientLister(Protocol):
@@ -86,6 +93,8 @@ RESOURCE_FOLDERS = {
 
 _READINESS_REFRESH_SECONDS = 60
 _READINESS_STALE_SECONDS = 300
+# The worker records health once per cycle: a 30-second pause plus the reconciliation itself.
+_RECORDED_HEALTH_STALE_SECONDS = 180
 CONNECTOR_GATEWAY_BY_TYPE = {
     slug.removeprefix("itworx-"): slug for slug, _url in CONNECTOR_GATEWAYS
 }
@@ -210,13 +219,65 @@ def read_backup_status(path: Path, *, now: datetime | None = None) -> dict[str, 
         return unknown
 
 
-def _documents(root: Path, folder: str) -> list[dict[str, Any]]:
-    values: list[dict[str, Any]] = []
+def _project_connector_links(
+    projects: list[dict[str, Any]], connector_slugs: set[str]
+) -> list[dict[str, Any]]:
+    """Which project uses which connector, once per pair, from the catalog.
+
+    References to unknown connectors or undeclared environments are left out:
+    they are catalog errors, not working links.
+    """
+    links: dict[tuple[str, str], dict[str, Any]] = {}
+    for document in projects:
+        project = str(document.get("metadata", {}).get("slug", "unknown"))[:63]
+        spec = document.get("spec", {})
+        declared = spec.get("environments")
+        raw_bindings = spec.get("connectorBindings")
+        if not isinstance(declared, dict) or not isinstance(raw_bindings, list):
+            continue
+        for binding in raw_bindings:
+            if not isinstance(binding, dict) or str(binding.get("ref", "")) not in connector_slugs:
+                continue
+            raw_environments = binding.get("environments")
+            names = raw_environments if isinstance(raw_environments, list) else []
+            environments = [str(name)[:32] for name in names[:50] if str(name) in declared]
+            if not environments:
+                continue
+            verification = str(binding.get("verification", "unverified"))
+            if verification not in {"verified", "external-input-required", "unverified"}:
+                verification = "unverified"
+            connector = str(binding["ref"])[:128]
+            link = links.get((project, connector))
+            if link is None:
+                links[(project, connector)] = {
+                    "project": project,
+                    "connector": connector,
+                    "environments": environments,
+                    "verification": verification,
+                }
+                continue
+            link["environments"] += [
+                name for name in environments if name not in link["environments"]
+            ]
+            if link["verification"] != verification:
+                # A pair is only as verified as its weakest binding.
+                link["verification"] = (
+                    "unverified"
+                    if "unverified" in (link["verification"], verification)
+                    else "external-input-required"
+                )
+    return list(links.values())
+
+
+def _iter_documents(root: Path, folder: str) -> Iterable[dict[str, Any]]:
     for path in sorted((root / folder).glob("*.yaml")):
         document = load_document(path)
         if isinstance(document, dict):
-            values.append(document)
-    return values
+            yield document
+
+
+def _documents(root: Path, folder: str) -> list[dict[str, Any]]:
+    return list(_iter_documents(root, folder))
 
 
 def _catalog_registration_health(document: dict[str, Any]) -> tuple[str, str]:
@@ -258,10 +319,13 @@ def _row(document: dict[str, Any], kind: str) -> dict[str, Any]:
         "environment": None,
         "risk": str(spec.get("riskClass", "R0")) if kind == "tools" else None,
         # The catalog slug (`id` above) and canonicalName are different
-        # strings (e.g. "deployment-project-status" vs
-        # "deployment.project.status") -- callers that need to invoke or
+        # strings (e.g. "unraid-host-status" vs
+        # "unraid.host.status") -- callers that need to invoke or
         # simulate this tool (not just display it) need the latter.
         "canonicalName": str(spec.get("canonicalName")) if kind == "tools" else None,
+        "connectorType": str(spec.get("connectorType", ""))[:64] or None
+        if kind in {"tools", "connectors"}
+        else None,
     }
 
 
@@ -279,9 +343,12 @@ def _is_onboarding_metadata(metadata: dict[str, Any]) -> bool:
     )
 
 
+_HEALTHY_GATEWAY_STATUSES = ("ready", "healthy", "ok")
+
+
 def _verify_contextforge_dependency(contextforge: ContextForgeClient) -> None:
     health = contextforge.health()
-    if health.get("status") not in {"ready", "healthy", "ok"}:
+    if health.get("status") not in _HEALTHY_GATEWAY_STATUSES:
         raise RuntimeError("gateway not healthy")
     contextforge.list_gateways(limit=1)
 
@@ -319,7 +386,48 @@ def measure_connector_drift(contextforge: ContextForgeClient) -> dict[str, Any]:
 
 
 _CURSOR_TTL_SECONDS = 3600
-_AUDIT_FETCH_CAP = 1000  # v1 scale bound: bounded audit browsing, not unbounded history search
+_AUDIT_FETCH_CAP = 1000  # Maximum number of matching events available for browsing.
+
+
+def _audit_client_name() -> ColumnElement[str]:
+    return func.coalesce(
+        func.nullif(ClientRow.record_metadata["name"].as_string(), ""), ClientRow.subject
+    )
+
+
+def _audit_search(term: str, *, sqlite: bool) -> ColumnElement[bool]:
+    """Match only the operator-facing fields, before applying the browsing limit."""
+    event_id: ColumnElement[str] = AuditEventRow.id.cast(String)
+    if sqlite:
+        # SQLite stores UUIDs as 32 hex characters, the API renders hyphens.
+        event_id = (
+            func.substr(event_id, 1, 8).cast(String)
+            + "-"
+            + func.substr(event_id, 9, 4)
+            + "-"
+            + func.substr(event_id, 13, 4)
+            + "-"
+            + func.substr(event_id, 17, 4)
+            + "-"
+            + func.substr(event_id, 21, 12)
+        )
+    summary = (
+        func.coalesce(func.nullif(AuditEventRow.tool_name, ""), "mcp.request")
+        + "; "
+        + AuditEventRow.outcome
+        + "; "
+        + func.replace(AuditEventRow.occurred_at.cast(String), " ", "T")
+    )
+    fields = (
+        event_id,
+        AuditEventRow.event_type,
+        summary,
+        ProjectRow.slug,
+        EnvironmentRow.name,
+        AuditEventRow.trace_id,
+        _audit_client_name(),
+    )
+    return or_(*(field.icontains(term, autoescape=True) for field in fields))
 
 
 def encode_page_cursor(offset: int) -> str:
@@ -387,7 +495,7 @@ def simulate_policy(
     }
     tools_by_name = {
         str(doc.get("spec", {}).get("canonicalName", "")): doc
-        for doc in _documents(catalog_root, "tools")
+        for doc in _iter_documents(catalog_root, "tools")
     }
     connector_type_by_slug = {
         str(doc.get("metadata", {}).get("slug", "")): str(
@@ -444,6 +552,7 @@ def simulate_policy(
         project=project_slug,
         environment=environment,
         principal=principal.subject,
+        principal_issuer=principal.issuer,
         principal_type=principal.kind.value,
         tool=tool_name,
         connector=connector_type,
@@ -624,7 +733,7 @@ def evaluate_tool_readiness(
     }
     tools_by_name = {
         str(doc.get("spec", {}).get("canonicalName", "")): doc
-        for doc in _documents(catalog_root, "tools")
+        for doc in _iter_documents(catalog_root, "tools")
     }
     connector_type_by_slug = {
         str(doc.get("metadata", {}).get("slug", "")): str(
@@ -797,7 +906,7 @@ def invoke_read_only_tool(
         raise HTTPException(status_code=409, detail="tool path is not ready")
     tool_doc = next(
         doc
-        for doc in _documents(catalog_root, "tools")
+        for doc in _iter_documents(catalog_root, "tools")
         if str(doc.get("spec", {}).get("canonicalName", "")) == request.tool
     )
     tool_spec = cast(dict[str, Any], tool_doc.get("spec", {}))
@@ -820,6 +929,7 @@ def invoke_read_only_tool(
         project=request.project,
         environment=request.environment,
         principal=principal.subject,
+        principal_issuer=principal.issuer,
         principal_type=principal.kind.value,
         client_id=console_client_id,
         binding_present=True,
@@ -972,26 +1082,51 @@ def invoke_read_only_tool(
         raise HTTPException(status_code=502, detail="connector invocation failed safely") from exc
 
 
+def _utc_hour(column: Any, *, sqlite: bool) -> ColumnElement[str]:
+    """The UTC hour of a timestamp as ``2026-01-31T09``; SQLite already stores UTC text."""
+    if sqlite:
+        return func.strftime("%Y-%m-%dT%H", column)
+    # Literals, not bound values: PostgreSQL only accepts the SELECT and GROUP BY
+    # expressions as the same one when they do not refer to different parameters.
+    return func.to_char(
+        func.timezone(literal_column("'UTC'"), column),
+        literal_column("'YYYY-MM-DD\"T\"HH24'"),
+    )
+
+
+def _schema_version(sessions: Any) -> str:
+    """The migration the database is at, not the one this image expects."""
+    try:
+        with sessions() as session:
+            versions = session.scalars(text("SELECT version_num FROM alembic_version")).all()
+    except SQLAlchemyError:
+        return "unknown"
+    return ", ".join(sorted(str(item) for item in versions))[:128] or "unknown"
+
+
 def operations_snapshot(sessions: Any, backup_path: Path) -> dict[str, Any]:
-    """Return aggregated, bounded operational signals without audit payloads."""
+    """Return aggregated operational signals without audit payloads."""
 
     now = datetime.now(UTC)
     since = now - timedelta(hours=24)
     with sessions() as session:
+        # Counted in the database: at most 25 hours times the outcomes come back, so a busy
+        # day never has to be cut off.
+        hour = _utc_hour(
+            AuditEventRow.occurred_at, sqlite=session.get_bind().dialect.name == "sqlite"
+        )
         rows = session.execute(
-            select(AuditEventRow.occurred_at, AuditEventRow.outcome, AuditEventRow.tool_name)
+            select(hour, AuditEventRow.outcome, func.count())
             .where(AuditEventRow.occurred_at >= since)
-            .order_by(AuditEventRow.occurred_at)
-            .limit(5001)
+            .group_by(hour, AuditEventRow.outcome)
         ).all()
-    truncated = len(rows) > 5000
-    rows = rows[:5000]
     buckets: dict[str, dict[str, int]] = {}
-    for occurred_at, outcome, _tool in rows:
-        key = occurred_at.astimezone(UTC).replace(minute=0, second=0, microsecond=0).isoformat()
-        bucket = buckets.setdefault(key, {"success": 0, "denied": 0, "error": 0, "rate_limited": 0})
+    for key, outcome, count in rows:
+        bucket = buckets.setdefault(
+            f"{key}:00:00+00:00", {"success": 0, "denied": 0, "error": 0, "rate_limited": 0}
+        )
         if outcome in bucket:
-            bucket[outcome] += 1
+            bucket[outcome] += int(count)
     totals = {"success": 0, "denied": 0, "error": 0, "rate_limited": 0}
     for bucket in buckets.values():
         for outcome in totals:
@@ -1018,19 +1153,10 @@ def operations_snapshot(sessions: Any, backup_path: Path) -> dict[str, Any]:
                 "message": "Authorization denials or rate limits need review.",
             }
         )
-    if truncated:
-        alerts.append(
-            {
-                "severity": "info",
-                "code": "AUDIT_AGGREGATE_TRUNCATED",
-                "message": "The 24-hour aggregate reached its 5,000-event display bound.",
-            }
-        )
     return {
         "generatedAt": now.isoformat(),
         "backup": backup,
         "audit24h": totals,
-        "auditTruncated": truncated,
         "trend": [{"hour": hour, **values} for hour, values in sorted(buckets.items())],
         "alerts": alerts,
     }
@@ -1042,6 +1168,7 @@ def build_app(
     provider_transport: httpx.BaseTransport | None = None,
     contextforge_settings: ContextForgeSettings | None = None,
     contextforge_transport: httpx.BaseTransport | None = None,
+    component_transport: httpx.BaseTransport | None = None,
     engine: Engine | None = None,
     catalog_root: Path | None = None,
 ) -> FastAPI:
@@ -1069,9 +1196,15 @@ def build_app(
     )
     engine = engine or create_engine_from_url(hub_database_url())
     sessions = session_factory(engine)
-    # (monotonic time, count): the denial total scans the whole audit table, and
-    # the dashboard already tells clients its data may be 60 seconds old.
-    denial_count_cache: list[tuple[float, int]] = []
+    # Both names resolve on the internal control network. An empty value means the
+    # component is not there to measure, which the dashboard shows as unknown.
+    components = ComponentMonitor(
+        {
+            "router": os.environ.get("HUB_DATAPLANE_URL", "http://dataplane-router:8080"),
+            "worker": os.environ.get("HUB_WORKER_URL", "http://worker:8080"),
+        },
+        transport=component_transport,
+    )
     # Latest live connector readiness per gateway, shared by the dashboard and
     # /api/operations/check. Refreshed in the background so a slow connector
     # never blocks a dashboard load.
@@ -1163,11 +1296,12 @@ def build_app(
         openapi_url=None,
         lifespan=lifespan,
     )
+    app.state.component_monitor = components
     app.include_router(build_auth_router(bff))
 
     @app.get("/healthz")
     @app.get("/health")
-    def health() -> dict[str, str]:
+    async def health() -> dict[str, str]:
         return {"status": "healthy", "component": "control-api"}
 
     @app.get("/ready")
@@ -1202,6 +1336,10 @@ def build_app(
                 raise HTTPException(status_code=413, detail="activation request is too large")
             raw.extend(chunk)
         return bytes(raw)
+
+    # Served on its own port only (HUB_ANALYTICS_LISTEN_PORT), never on the API port that web
+    # proxies; see services/runtime/analytics_export.py.
+    app.state.analytics_app = build_analytics_app(sessions)
 
     @app.get("/internal/rombuilder/activation/context")
     async def rombuilder_activation_context(request: Request) -> Response:
@@ -1284,22 +1422,75 @@ def build_app(
     # `authorized = Depends(authorize)` once instead of inlining it per route.
     authenticated = Depends(authenticate)
 
+    def audit_management(
+        principal: AuthenticatedPrincipal,
+        action: str,
+        *,
+        project: str | None = None,
+        outcome: str = "success",
+        error_code: str | None = None,
+        **arguments: Any,
+    ) -> None:
+        """Append one management action to the audit log."""
+        with sessions() as session, session.begin():
+            workspace_id = session.scalar(
+                select(WorkspaceRow.id).where(WorkspaceRow.slug == "itworx")
+            )
+            if workspace_id is None:
+                raise RuntimeError("audit workspace is not registered")
+            session.add(
+                management_audit_row(
+                    action,
+                    workspace_id=workspace_id,
+                    issuer=principal.issuer,
+                    subject=principal.subject,
+                    arguments={"action": action, **arguments}
+                    | ({"project": project} if project is not None else {}),
+                    now=datetime.now(UTC),
+                    outcome=outcome,
+                    error_code=error_code,
+                    project_id=session.scalar(
+                        select(ProjectRow.id).where(
+                            ProjectRow.workspace_id == workspace_id, ProjectRow.slug == project
+                        )
+                    )
+                    if project is not None
+                    else None,
+                )
+            )
+
+    def audit_failure(principal: AuthenticatedPrincipal, action: str, **fields: Any) -> None:
+        """Audit what did not happen; the refusal or error stands even if this fails."""
+        try:
+            audit_management(principal, action, **fields)
+        except Exception as exc:
+            _LOGGER.error("management action %s not audited: %s", action, type(exc).__name__)
+
+    def authorize_action(principal: AuthenticatedPrincipal, action: str) -> None:
+        """Enforce the permission matrix (services/control_api/authz.py) for `action`.
+
+        Called through `require()` below, or directly by routers (e.g. the client
+        router) that need to select an action per-request rather than per-route."""
+        if principal.kind is not PrincipalKind.MANAGEMENT_USER:
+            audit_failure(
+                principal, action, outcome="denied", error_code="MANAGEMENT_USER_REQUIRED"
+            )
+            raise HTTPException(status_code=403, detail="management user authorization required")
+        try:
+            check_role(principal, action)
+        except InsufficientRole as exc:
+            audit_failure(principal, action, outcome="denied", error_code="ROLE_NOT_PERMITTED")
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"role does not permit {action}",
+            ) from exc
+
     def require(action: str) -> Any:
         """FastAPI dependency: authenticate, then enforce the per-endpoint
         permission matrix (services/control_api/authz.py) for `action`."""
 
         def dependency(principal: AuthenticatedPrincipal = authenticated) -> AuthenticatedPrincipal:
-            if principal.kind is not PrincipalKind.MANAGEMENT_USER:
-                raise HTTPException(
-                    status_code=403, detail="management user authorization required"
-                )
-            try:
-                check_role(principal, action)
-            except InsufficientRole as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"role does not permit {action}",
-                ) from exc
+            authorize_action(principal, action)
             return principal
 
         return Depends(dependency)
@@ -1312,20 +1503,6 @@ def build_app(
     require_operations_check = require("operations.check")
     require_catalog_preview = require("catalog.preview")
     require_catalog_apply = require("catalog.apply")
-
-    def authorize_action(principal: AuthenticatedPrincipal, action: str) -> None:
-        """Non-dependency form of the same check, for routers (e.g. the client
-        router) that need to select an action per-request rather than
-        per-route."""
-        if principal.kind is not PrincipalKind.MANAGEMENT_USER:
-            raise HTTPException(status_code=403, detail="management user authorization required")
-        try:
-            check_role(principal, action)
-        except InsufficientRole as exc:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"role does not permit {action}",
-            ) from exc
 
     def client_onboarding_status(
         client_id: UUID, *, include_live_readiness: bool = False
@@ -1719,7 +1896,9 @@ def build_app(
                     duration_ms=0,
                     outcome="success",
                     error_code=None,
-                    retention_until=checked_at_datetime + timedelta(days=30),
+                    retention_until=audit_retention_until(
+                        "client.onboarding.verify", checked_at_datetime
+                    ),
                 )
             )
         projection["verification"] = {
@@ -1769,8 +1948,12 @@ def build_app(
                     request.cookies.get(oidc.cookie_name), request.headers.get("X-CSRF-Token")
                 )
             except AuthError as exc:
+                # No valid session is 401 on every method, so the UI asks for a new login;
+                # 403 is a live session without the right token.
                 return JSONResponse(
-                    status_code=status.HTTP_403_FORBIDDEN,
+                    status_code=status.HTTP_401_UNAUTHORIZED
+                    if isinstance(exc, SessionExpired)
+                    else status.HTTP_403_FORBIDDEN,
                     content={"detail": {"code": exc.code, "message": exc.public_message}},
                 )
         response = await call_next(request)
@@ -1785,13 +1968,18 @@ def build_app(
         gateway = "unavailable"
         gateway_detail = "ContextForge unavailable"
         try:
-            health = contextforge.health()
-            gateway = "healthy" if health.get("status") else "degraded"
-            gateway_detail = "ContextForge health verified"
+            reported = contextforge.health().get("status")
+            if reported in _HEALTHY_GATEWAY_STATUSES:
+                gateway = "healthy"
+                gateway_detail = "ContextForge health verified"
+            elif reported not in ("unavailable", "unhealthy", "down"):
+                gateway = "degraded"
+                gateway_detail = "ContextForge did not report a healthy status"
         except Exception:
             gateway = "unavailable"
         projects = []
-        for document in _documents(catalog_root, "projects"):
+        project_documents = _documents(catalog_root, "projects")
+        for document in project_documents:
             metadata = document.get("metadata", {})
             spec = document.get("spec", {})
             registration_health, registration_detail = _catalog_registration_health(document)
@@ -1805,17 +1993,41 @@ def build_app(
                         "detail": registration_detail,
                     }
                 )
+        # One pass over the tool catalog: the overview's route matrix and its
+        # tally read these counts, so they must come from the same documents
+        # the catalog and connector detail views read.
+        tool_total = 0
+        read_only_total = 0
+        by_risk: dict[str, int] = {}
+        tools_by_type: dict[str, dict[str, int]] = {}
+        for tool_document in _iter_documents(catalog_root, "tools"):
+            tool_spec = cast(dict[str, Any], tool_document.get("spec", {}))
+            risk = str(tool_spec.get("riskClass", "R1"))[:32]
+            read_only = tool_spec.get("readOnly") is True
+            tool_total += 1
+            read_only_total += int(read_only)
+            by_risk[risk] = by_risk.get(risk, 0) + 1
+            bucket = tools_by_type.setdefault(
+                str(tool_spec.get("connectorType", "")),
+                {"total": 0, "writing": 0, "highRisk": 0},
+            )
+            bucket["total"] += 1
+            bucket["writing"] += int(not read_only)
+            bucket["highRisk"] += int(risk == "R3")
         connectors = []
         for item in _documents(catalog_root, "connectors"):
             registration_state, _registration_detail = _catalog_registration_health(item)
+            connector_type = str(item.get("spec", {}).get("connectorType", ""))
             slug = str(item.get("metadata", {}).get("slug", "unknown"))[:128]
-            readiness = _cached_readiness(
-                CONNECTOR_GATEWAY_BY_TYPE.get(str(item.get("spec", {}).get("connectorType", "")))
-            )
+            readiness = _cached_readiness(CONNECTOR_GATEWAY_BY_TYPE.get(connector_type))
             connectors.append(
                 {
                     "id": slug,
                     "name": item.get("metadata", {}).get("name", "Unknown"),
+                    "connectorType": connector_type[:64],
+                    "tools": dict(
+                        tools_by_type.get(connector_type, {"total": 0, "writing": 0, "highRisk": 0})
+                    ),
                     "project": "registered",
                     "state": readiness["state"],
                     "detail": readiness["detail"],
@@ -1825,20 +2037,15 @@ def build_app(
                     "readiness": readiness,
                 }
             )
-        cached_denials = denial_count_cache[-1] if denial_count_cache else None
-        if cached_denials is not None and time.monotonic() - cached_denials[0] < 60:
-            denial_count = cached_denials[1]
-        else:
-            with sessions() as session:
-                denial_count = int(
-                    session.scalar(
-                        select(func.count(AuditEventRow.id)).where(
-                            AuditEventRow.outcome.in_(("denied", "rate_limited"))
-                        )
-                    )
-                    or 0
+        with sessions() as session:
+            denial_count = session.scalar(
+                select(func.count(AuditEventRow.id)).where(
+                    AuditEventRow.occurred_at >= datetime.now(UTC) - timedelta(hours=24),
+                    AuditEventRow.outcome.in_(("denied", "rate_limited")),
                 )
-            denial_count_cache[:] = [(time.monotonic(), denial_count)]
+            )
+        component_states = components.snapshot()
+        hub_state, hub_detail = components.policy_gate(component_states)
         drift: dict[str, Any] = {
             "count": 0,
             "projects": [],
@@ -1857,19 +2064,25 @@ def build_app(
             "generatedAt": datetime.now(UTC).isoformat(),
             "staleAfterSeconds": 60,
             "health": {
-                "hub": "healthy",
+                "hub": hub_state,
+                "hubDetail": hub_detail,
                 "gateway": gateway,
                 "detail": gateway_detail,
+                "components": component_states,
             },
             "projects": projects,
             "connectors": connectors,
-            "denials": {"count": int(denial_count or 0), "window": "retained audit window"},
+            "bindings": _project_connector_links(
+                project_documents, {str(item["id"]) for item in connectors}
+            ),
+            "catalog": {"tools": tool_total, "readOnly": read_only_total, "byRisk": by_risk},
+            "denials": {"count": int(denial_count or 0), "window": "last 24 hours"},
             "drift": drift,
             "activeClients": len([item for item in clients.list() if item.status == "enabled"]),
             "backup": read_backup_status(backup_status_path),
             "version": {
                 "application": os.environ.get("HUB_RELEASE_VERSION", "1.0.0"),
-                "schema": os.environ.get("HUB_SCHEMA_VERSION", "0004"),
+                "schema": _schema_version(sessions),
             },
         }
 
@@ -2161,7 +2374,7 @@ def build_app(
             if observed_at.tzinfo is None:
                 observed_at = observed_at.replace(tzinfo=UTC)
             age_seconds = (datetime.now(UTC) - observed_at).total_seconds()
-            stale_observation = age_seconds > 60 or age_seconds < -60
+            stale_observation = age_seconds > _RECORDED_HEALTH_STALE_SECONDS or age_seconds < -60
             readiness = {
                 "reachable": True
                 if state_value == "healthy" and not stale_observation
@@ -2182,7 +2395,7 @@ def build_app(
             }
 
         related_tools = []
-        for tool_document in _documents(catalog_root, "tools"):
+        for tool_document in _iter_documents(catalog_root, "tools"):
             tool_spec = cast(dict[str, Any], tool_document.get("spec", {}))
             if str(tool_spec.get("connectorType", "")) != connector_type:
                 continue
@@ -2222,7 +2435,7 @@ def build_app(
         document = next(
             (
                 item
-                for item in _documents(catalog_root, "tools")
+                for item in _iter_documents(catalog_root, "tools")
                 if str(item.get("spec", {}).get("canonicalName", "")) == canonical_name
             ),
             None,
@@ -2235,6 +2448,7 @@ def build_app(
             "description": str(spec.get("description", ""))[:1000],
             "readOnly": spec.get("readOnly") is True,
             "riskClass": str(spec.get("riskClass", "R1")),
+            "connectorType": str(spec.get("connectorType", ""))[:64] or None,
             "inputSchema": cast(dict[str, Any], spec.get("inputSchema") or {}),
             "limits": cast(dict[str, Any], spec.get("limits") or {}),
         }
@@ -2289,6 +2503,7 @@ def build_app(
         cursor: str | None = Query(default=None, max_length=128),
         project: str | None = Query(default=None, max_length=63),
         environment: str | None = Query(default=None, max_length=32),
+        system: str | None = Query(default=None, max_length=64),
         principal: AuthenticatedPrincipal = authenticated,
     ) -> dict[str, Any]:
         # A single handler serves several resource kinds with different
@@ -2298,6 +2513,8 @@ def build_app(
         authorize_action(principal, "audit.read" if kind == "audit" else "resource.read")
         if environment is not None and project is None:
             raise HTTPException(status_code=422, detail="environment filtering requires a project")
+        if system is not None and kind != "tools":
+            raise HTTPException(status_code=422, detail="system filtering applies to tools only")
         project_document = None
         if project is not None:
             project_document = next(
@@ -2364,6 +2581,8 @@ def build_app(
                         if item.status == "revoked"
                         else "degraded"
                     ),
+                    "clientKind": item.kind.value,
+                    "lastSeenAt": item.last_seen_at.isoformat() if item.last_seen_at else None,
                     "summary": (
                         f"{item.kind.value}; last seen "
                         f"{item.last_seen_at.isoformat() if item.last_seen_at else 'never'}"
@@ -2380,9 +2599,8 @@ def build_app(
             if environment is not None:
                 rows = [item for item in rows if item["environment"] == environment]
         elif kind == "audit":
-            # Fetched up to a fixed v1 scale bound, then paginated the same
-            # way as every other kind below -- bounded audit browsing, not
-            # unbounded history search (see _AUDIT_FETCH_CAP).
+            # Search the full scope, then fetch one extra match to distinguish
+            # exactly a full window from a truncated result.
             with sessions() as session:
                 # Only the listed columns: a full row also carries the policy trace
                 # and argument JSON, which this view never shows.
@@ -2397,10 +2615,11 @@ def build_app(
                         AuditEventRow.trace_id,
                         ProjectRow.slug,
                         EnvironmentRow.name,
-                        ClientRow.subject,
-                        ClientRow.record_metadata,
+                        _audit_client_name(),
                     )
-                    .join(ProjectRow, ProjectRow.id == AuditEventRow.project_id)
+                    # Outer: some events have no single project, such as revoking a client
+                    # with several bindings.
+                    .outerjoin(ProjectRow, ProjectRow.id == AuditEventRow.project_id)
                     .outerjoin(EnvironmentRow, EnvironmentRow.id == AuditEventRow.environment_id)
                     .outerjoin(ClientRow, ClientRow.id == AuditEventRow.client_id)
                     .order_by(AuditEventRow.occurred_at.desc(), AuditEventRow.id.desc())
@@ -2409,8 +2628,18 @@ def build_app(
                     audit_statement = audit_statement.where(ProjectRow.slug == project)
                 if environment is not None:
                     audit_statement = audit_statement.where(EnvironmentRow.name == environment)
-                audit_rows = session.execute(audit_statement.limit(_AUDIT_FETCH_CAP)).all()
-                audit_capped = len(audit_rows) >= _AUDIT_FETCH_CAP
+                if q:
+                    audit_statement = audit_statement.where(
+                        _audit_search(q, sqlite=session.get_bind().dialect.name == "sqlite")
+                    )
+                audit_rows = session.execute(audit_statement.limit(_AUDIT_FETCH_CAP + 1)).all()
+                audit_capped = len(audit_rows) > _AUDIT_FETCH_CAP
+                system_by_tool = {
+                    str(item.get("spec", {}).get("canonicalName")): str(
+                        item.get("spec", {}).get("connectorType", "")
+                    )[:64]
+                    for item in _iter_documents(catalog_root, "tools")
+                }
                 rows = [
                     {
                         "id": str(event_id),
@@ -2426,13 +2655,9 @@ def build_app(
                         "occurredAt": occurred_at.isoformat(),
                         "tool": tool_name,
                         "outcome": outcome,
-                        "client": (
-                            str(client_metadata.get("name") or client_subject)
-                            if client_subject is not None
-                            else None
-                        )
-                        if isinstance(client_metadata, dict)
-                        else client_subject,
+                        "client": client_name,
+                        # Only for tools the current catalog still declares.
+                        "connectorType": system_by_tool.get(tool_name or "") or None,
                     }
                     for (
                         event_id,
@@ -2444,15 +2669,18 @@ def build_app(
                         trace_id,
                         project_slug,
                         environment_name,
-                        client_subject,
-                        client_metadata,
-                    ) in audit_rows
+                        client_name,
+                    ) in audit_rows[:_AUDIT_FETCH_CAP]
                 ]
         else:
             folder = RESOURCE_FOLDERS.get(kind)
             if folder is None:
                 raise HTTPException(status_code=404, detail="resource kind is unavailable")
-            documents = _documents(catalog_root, folder)
+            # A scoped server list uses only the project we already validated.
+            if kind == "servers" and project_document is not None:
+                documents = [project_document]
+            else:
+                documents = _documents(catalog_root, folder)
         if kind not in {"clients", "audit"}:
             if kind == "tools" and project_document is not None:
                 from fnmatch import fnmatchcase
@@ -2727,7 +2955,9 @@ def build_app(
                 rows = [item for item in rows if item.get("project") == project]
             if environment is not None:
                 rows = [item for item in rows if item.get("environment") == environment]
-        if q:
+        if system is not None:
+            rows = [item for item in rows if item.get("connectorType") == system]
+        if q and kind != "audit":
             needle = q.casefold()
             searchable_fields = (
                 "id",
@@ -2804,15 +3034,30 @@ def build_app(
 
     @app.post("/api/catalog/projects/{project}/apply")
     def scoped_catalog_apply(
-        project: str, payload: ProjectCatalogApplyRequest, _: Any = require_catalog_apply
+        project: str,
+        payload: ProjectCatalogApplyRequest,
+        principal: AuthenticatedPrincipal = require_catalog_apply,
     ) -> dict[str, Any]:
+        audit = {"project": project, "scope": "project", "planHash": payload.plan_hash}
         try:
-            return apply_project(contextforge, sessions, catalog_root, project, payload.plan_hash)
-        except ProjectReconcileError as exc:
+            result = apply_project(contextforge, sessions, catalog_root, project, payload.plan_hash)
+        except Exception as exc:
+            conflict = isinstance(exc, ProjectReconcileError)
+            audit_failure(
+                principal,
+                "catalog.apply",
+                outcome="error",
+                error_code="CATALOG_APPLY_CONFLICT" if conflict else "CATALOG_APPLY_FAILED",
+                **audit,
+            )
+            if not conflict:
+                raise
             raise HTTPException(
                 status_code=409,
                 detail="project catalog changed or could not be verified; preview again",
             ) from exc
+        audit_management(principal, "catalog.apply", **audit)
+        return result
 
     @app.post("/api/catalog/preview")
     def catalog_preview(
@@ -2836,7 +3081,9 @@ def build_app(
         }
 
     @app.post("/api/catalog/apply")
-    def catalog_apply(payload: dict[str, Any], __: Any = require_catalog_apply) -> dict[str, Any]:
+    def catalog_apply(
+        payload: dict[str, Any], principal: AuthenticatedPrincipal = require_catalog_apply
+    ) -> dict[str, Any]:
         project = str(payload.get("project", ""))
         projects = {
             str(item.get("metadata", {}).get("slug", ""))
@@ -2851,14 +3098,28 @@ def build_app(
                 catalog_root,
                 str(oidc.issuer),
             )
-        except ReconcileLockError as exc:
+        except Exception as exc:
+            active = isinstance(exc, ReconcileLockError)
+            audit_failure(
+                principal,
+                "catalog.apply",
+                outcome="error",
+                error_code="RECONCILIATION_ACTIVE" if active else "CATALOG_APPLY_FAILED",
+                project=project,
+                scope="catalog",
+            )
+            if not active:
+                raise
             raise HTTPException(
                 status_code=409, detail="catalog reconciliation is active; preview again"
             ) from exc
+        audit_management(principal, "catalog.apply", project=project, scope="catalog")
         return {"accepted": True, "message": "Catalog reconciliation completed and verified."}
 
     return app
 
 
 def run() -> None:
-    run_asgi(build_app())
+    app = build_app()
+    analytics_port = int(os.environ.get("HUB_ANALYTICS_LISTEN_PORT", "8081"))
+    run_asgi(app, extra=((app.state.analytics_app, analytics_port),))

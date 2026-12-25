@@ -9,7 +9,6 @@ assume.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pytest
@@ -22,22 +21,6 @@ from services.control_api.authz import (
 )
 
 _NOW = datetime.now(UTC)
-_AUTHZ_LOGGER = logging.getLogger("itworx_mcp_hub.management_authz")
-
-
-@pytest.fixture(autouse=True)
-def _ensure_authz_logger_enabled() -> Iterator[None]:
-    """tests/test_migrations.py imports alembic's env.py, which calls
-    `logging.config.fileConfig()`; that function's default
-    `disable_existing_loggers=True` silently disables every logger not
-    explicitly listed in alembic.ini, including this one (it already exists
-    by the time fileConfig runs, if test_migrations.py happens to execute
-    first in the suite). Reset defensively rather than depending on
-    suite-wide test file ordering to avoid tripping this."""
-    previous = _AUTHZ_LOGGER.disabled
-    _AUTHZ_LOGGER.disabled = False
-    yield
-    _AUTHZ_LOGGER.disabled = previous
 
 
 def _principal(*roles: ManagementRole) -> AuthenticatedPrincipal:

@@ -103,7 +103,10 @@ def scan_compose(path: Path) -> dict[str, Any]:
     violations: list[str] = []
     allowed_publishers = {"web", "dataplane-router", "inspector"}
     for name, service in services.items():
-        if service.get("ports") and name not in allowed_publishers:
+        loopback_only = name == "control-api" and all(
+            str(port).startswith("127.0.0.1:") for port in service.get("ports", [])
+        )
+        if service.get("ports") and name not in allowed_publishers and not loopback_only:
             violations.append(f"unexpected published service: {name}")
         if (
             "/var/run/docker.sock" in json.dumps(service.get("volumes", []))

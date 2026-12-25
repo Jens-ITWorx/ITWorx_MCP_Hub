@@ -278,7 +278,9 @@ test.describe("management workflows, driven end to end from the browser", () => 
 
   test("an open Modal locks background scroll and traps keyboard focus", async ({ page }) => {
     await page.goto("/tools");
-    await page.locator("table tbody tr").first().getByRole("button", { name: "Readiness" }).click();
+    // A tool without required inputs: only then can the readiness button take focus.
+    await page.getByLabel("Filter records").fill("Fleet Ops Operations Summary");
+    await page.getByRole("row", { name: /Fleet Ops Operations Summary/ }).getByRole("button", { name: "Readiness" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe("hidden");

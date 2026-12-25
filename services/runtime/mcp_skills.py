@@ -253,9 +253,13 @@ class StaticSkills(Extension):
     def handle_public_method(
         self, project_slug: str, method: str, params: dict[str, Any]
     ) -> dict[str, Any] | None:
-        """Serve bounded resources that ContextForge 1.0.6 cannot aggregate safely."""
+        """Serve bounded resources that ContextForge cannot aggregate safely."""
+        # No virtual server publishes resources, and ContextForge answers these two
+        # with "Access denied" instead of an empty list. Clients ask at every start.
+        if method == "resources/templates/list":
+            return {"resourceTemplates": []}
         if project_slug != "gitea-all":
-            return None
+            return {"resources": []} if method == "resources/list" else None
         application_params = _application_params(params)
         if method == "resources/list" and self.serve_public_widgets:
             if set(application_params) - {"cursor"} or application_params.get("cursor") is not None:

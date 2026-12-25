@@ -63,6 +63,9 @@ def _login(client: TestClient, provider: FakeOIDCProvider) -> str:
     location = login_response.headers["location"]
     query = parse_qs(urlparse(location).query)
     code = provider.authorize(location)
+    client.cookies.update(
+        {k: v.value for k, v in SimpleCookie(login_response.headers["set-cookie"]).items()}
+    )
     callback_response = client.get(
         "/auth/callback",
         params={"code": code, "state": query["state"][0]},
@@ -222,14 +225,13 @@ def test_dashboard_drift_is_measured_against_managed_connector_gateways(
     assert response.status_code == 200
     drift = response.json()["drift"]
     assert drift["known"] is True
-    assert drift["count"] == 9
+    assert drift["count"] == 8
     assert drift["projects"] == [
         "itworx-appops",
+        "itworx-devrunbook",
         "itworx-gitea",
         "itworx-knowledge",
         "itworx-mobilityops",
-        "itworx-opencode",
-        "itworx-opencode-readonly",
         "itworx-projectbrain",
         "itworx-stitch",
         "itworx-unraid",

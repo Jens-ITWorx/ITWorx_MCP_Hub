@@ -1,0 +1,5 @@
+# Apply only over the Alpine Hermes add-on. Preserve readiness and cadence.
+services:
+  connector-hermes:
+    healthcheck:
+      test: ["CMD", "/bin/busybox", "wget", "-q", "-Y", "off", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/health/ready"]

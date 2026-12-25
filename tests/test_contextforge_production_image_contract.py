@@ -6,9 +6,11 @@ from pathlib import Path
 import yaml
 
 from scripts.promotion_preflight import (
+    _RESET,
     CONTEXTFORGE_PRODUCTION_IMAGE,
     IMAGE_ENVIRONMENT,
     REQUIRED_ENV,
+    _ComposeMergeLoader,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,11 +22,13 @@ AUTODEPLOY = ROOT / "infrastructure" / "compose" / "docker-compose.autodeploy.ym
 
 
 def test_governed_contextforge_candidate_uses_the_exact_release_revision() -> None:
-    document = yaml.safe_load(AUTODEPLOY.read_text(encoding="utf-8"))
-    service = document["services"]["contextforge"]
-    assert service["image"] == (
-        "itworx-mcp-hub/contextforge-schema:${GITEA_COMMIT_SHA:?GITEA_COMMIT_SHA is required}"
+    document = yaml.load(
+        AUTODEPLOY.read_text(encoding="utf-8"),
+        Loader=_ComposeMergeLoader,  # noqa: S506
     )
+    assert document["services"]["contextforge"]["volumes"] is _RESET
+    service = document["services"]["contextforge"]
+    assert service["image"] == ("itworx-mcp-hub/contextforge-schema:${HUB_SOURCE_REVISION:-local}")
     assert service["pull_policy"] == "never"
     assert not service.get("build")
 

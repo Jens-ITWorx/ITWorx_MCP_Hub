@@ -60,11 +60,13 @@ def test_missing_gateway_names_are_exact_and_transport_errors_are_redacted():
 
 
 def test_worker_readiness_requires_appops_parity_without_repeating_mutations(monkeypatch):
-    from services.runtime import worker
+    from services.runtime import reconcile_cycle, worker
 
     reconcile = Mock()
-    monkeypatch.setattr(worker, "reconcile_runtime_state", reconcile)
-    monkeypatch.setattr(worker, "reconcile_gitea_public_surface", lambda *_: {"status": "pass"})
+    monkeypatch.setattr(reconcile_cycle, "reconcile_runtime_state", reconcile)
+    monkeypatch.setattr(
+        reconcile_cycle, "reconcile_gitea_public_surface", lambda *_: {"status": "pass"}
+    )
     monkeypatch.setenv("HUB_OIDC_ISSUER", "https://identity.test")
     gitea, appops = Mock(), Mock()
     appops.probe.return_value = {"status": "degraded"}

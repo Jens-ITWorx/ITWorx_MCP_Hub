@@ -3,10 +3,13 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
 from collections.abc import Callable
 from functools import wraps
-from typing import Annotated, Any, Literal
+from pathlib import Path
+from typing import Annotated, Any, Literal, TypeVar, cast
 
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.context import Context
 from mcp.shared.exceptions import MCPError
@@ -16,14 +19,72 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from packages.connector_kit.pagination import InvalidCursor
 from packages.hub_runtime.supervisor import SupervisorMiddleware, runtime_snapshot
 
+from .catalog_contracts import publish_catalog_contracts
 from .workflow_prompts import WORKFLOW_PROMPTS as WORKFLOW_PROMPTS
 
 ReadinessProbe = Callable[[], dict[str, Any]]
+_ToolFunction = TypeVar("_ToolFunction", bound=Callable[..., Any])
 
 
 MAX_REPORTED_ARGUMENTS = 16
+MAX_ERROR_TEXT = 300
+_ERROR_CODE = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
+_SOURCE_ROOT = Path(__file__).resolve().parents[2]
+_RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
+
+
+def _raised_by_connector(error: Exception) -> bool:
+    """Whether our own code raised this, instead of a library deeper down.
+
+    Text from a library can quote upstream content or a header; ours cannot.
+    """
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    if trace is None:
+        return False
+    path = Path(trace.tb_frame.f_code.co_filename)
+    return path.is_relative_to(_SOURCE_ROOT) and "site-packages" not in path.parts
+
+
+def _error_details(error: Exception) -> tuple[str, str, bool] | None:
+    """Stable code, text and retryability of an expected failure; None for a crash."""
+    code = getattr(error, "code", None)
+    if isinstance(code, str) and _ERROR_CODE.fullmatch(code):
+        status = getattr(error, "status", None)
+        retryable = status in _RETRYABLE_STATUS or code.endswith(("_UNAVAILABLE", "_TIMEOUT"))
+        return code, str(error), retryable
+    if not _raised_by_connector(error):
+        return None
+    if isinstance(error, PermissionError) and error.errno is None:
+        return "ACCESS_DENIED", str(error), False
+    if isinstance(error, InvalidCursor):
+        return "INVALID_CURSOR", f"{error}; start again without a cursor", False
+    if isinstance(error, LookupError) and not isinstance(error, KeyError | IndexError):
+        return "NOT_FOUND", str(error), False
+    if type(error) is ValueError:
+        return "INVALID_ARGUMENTS", str(error), False
+    return None
+
+
+def _error_result(error: MCPError) -> CallToolResult | None:
+    """The same error as a tool result.
+
+    A gateway passes a JSON-RPC error on as one line of text, so the code, the
+    offending argument and the recovery hint would never reach the model or the
+    audit log. A failed result travels complete.
+    """
+    data = error.data
+    if not isinstance(data, dict) or not isinstance(data.get("code"), str):
+        return None
+    payload = {"message": error.message, **data}
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    return CallToolResult(
+        content=[TextContent(type="text", text=text)], structured_content=payload, is_error=True
+    )
 
 
 def _compact_text_block(result: Any) -> Any:
@@ -36,8 +97,34 @@ def _compact_text_block(result: Any) -> Any:
     return result.model_copy(update={"content": [TextContent(type="text", text=text)]})
 
 
+def failed_result(operation: str, error: Exception) -> CallToolResult:
+    """An expected connector failure as a tool result with its stable code."""
+    code, message, retryable = _error_details(error) or ("TOOL_ERROR", "The tool failed", False)
+    data = {"code": code, "operation": operation, "retryable": retryable}
+    result = _error_result(MCPError(code=-32050, message=message[:MAX_ERROR_TEXT], data=data))
+    assert result is not None  # noqa: S101 - data always carries a code
+    return result
+
+
 class ResilientMCPServer(MCPServer[Any]):
     """MCP server that preserves structured connector recovery metadata."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._argument_validators: dict[str, Draft202012Validator] = {}
+
+    def use_catalog_contracts(self, connector: str) -> None:
+        """Describe and check every registered tool by its catalog manifest."""
+        self._argument_validators = publish_catalog_contracts(self, connector)
+
+    async def _handle_call_tool(self, ctx: Any, params: Any) -> Any:
+        try:
+            return await super()._handle_call_tool(ctx, params)
+        except MCPError as error:
+            result = _error_result(error)
+            if result is None:
+                raise
+            return result
 
     async def call_tool(
         self,
@@ -45,35 +132,57 @@ class ResilientMCPServer(MCPServer[Any]):
         arguments: dict[str, Any],
         context: Context[Any, Any] | None = None,
     ) -> Any:
-        self._reject_invalid_arguments(name, arguments)
+        arguments = self._checked_arguments(name, arguments)
         result = await super().call_tool(name, arguments, context)
         return _compact_text_block(result)
 
-    def _reject_invalid_arguments(self, name: str, arguments: dict[str, Any]) -> None:
+    def _checked_arguments(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Tell the caller which arguments exist instead of silently dropping a filter."""
         tool = self._tool_manager.get_tool(name)
         if tool is None:
-            return
+            return arguments
         allowed = sorted(tool.parameters.get("properties", {}))
         unknown = sorted(set(arguments) - set(allowed))
         missing = sorted(set(tool.parameters.get("required", [])) - set(arguments))
-        if unknown or missing:
+        invalid: list[dict[str, Any]] = []
+        validator = self._argument_validators.get(name)
+        if validator is not None and not unknown and not missing:
+            # Models often send null for "not set".
+            required = set(tool.parameters.get("required", []))
+            arguments = {
+                key: value
+                for key, value in arguments.items()
+                if value is not None or key in required
+            }
+            invalid = [
+                {
+                    # Where and which limit, never the value itself.
+                    "argument": ".".join(str(part) for part in failure.absolute_path),
+                    "rule": str(failure.validator),
+                    "expected": failure.validator_value,
+                }
+                for failure in validator.iter_errors(arguments)
+            ]
+        if unknown or missing or invalid:
             raise MCPError(
                 code=INVALID_PARAMS,
                 message=f"{name} arguments are invalid",
                 data={
+                    "code": "INVALID_ARGUMENTS",
                     "operation": name,
                     "unknownArguments": unknown[:MAX_REPORTED_ARGUMENTS],
                     "missingArguments": missing,
+                    "invalidArguments": invalid[:MAX_REPORTED_ARGUMENTS],
                     "allowedArguments": allowed,
                 },
             )
+        return arguments
 
-    def tool(self, *args: Any, **kwargs: Any) -> Any:
+    def tool(self, *args: Any, **kwargs: Any) -> Callable[[_ToolFunction], _ToolFunction]:
         registrar = super().tool(*args, **kwargs)
         operation = str(kwargs.get("name") or "tool.call")
 
-        def decorator(function: Callable[..., Any]) -> Callable[..., Any]:
+        def decorator(function: _ToolFunction) -> _ToolFunction:
             if inspect.iscoroutinefunction(function):
 
                 @wraps(function)
@@ -92,7 +201,7 @@ class ResilientMCPServer(MCPServer[Any]):
                     except Exception as exc:
                         self._raise_structured(operation, exc, fn_args, fn_kwargs)
 
-            return registrar(guarded)
+            return cast(_ToolFunction, registrar(guarded))
 
         return decorator
 
@@ -104,7 +213,8 @@ class ResilientMCPServer(MCPServer[Any]):
         keyword_arguments: dict[str, Any],
     ) -> None:
         envelope = getattr(error, "envelope", None)
-        if not callable(envelope):
+        details = None if callable(envelope) else _error_details(error)
+        if isinstance(error, MCPError) or (not callable(envelope) and details is None):
             raise error
         context = next(
             (
@@ -115,12 +225,25 @@ class ResilientMCPServer(MCPServer[Any]):
             None,
         )
         headers = context.headers if context is not None and context.headers is not None else {}
-        data = envelope(
-            operation=operation,
-            correlation_id=headers.get("x-itworx-trace-id"),
-            session_id=headers.get("mcp-session-id"),
-        )
-        raise MCPError(code=-32050, message=str(error), data=data) from error
+        correlation_id = headers.get("x-itworx-trace-id")
+        if details is None:
+            assert callable(envelope)  # noqa: S101 - narrowed above
+            data = envelope(
+                operation=operation,
+                correlation_id=correlation_id,
+                session_id=headers.get("mcp-session-id"),
+            )
+            message = str(error)
+        else:
+            code, message, retryable = details
+            message = message[:MAX_ERROR_TEXT]
+            data = {
+                "code": code,
+                "operation": operation,
+                "retryable": retryable,
+                "correlationId": correlation_id,
+            }
+        raise MCPError(code=-32050, message=message, data=data) from error
 
 
 def add_workflow_prompts(server: MCPServer[Any], profile: str) -> None:

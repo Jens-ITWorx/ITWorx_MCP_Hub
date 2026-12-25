@@ -232,6 +232,10 @@ def run_control_api(port: int, oidc_port: int, web_port: int) -> None:
         provider_transport=provider_transport,
         contextforge_settings=contextforge_settings,
         contextforge_transport=fake_contextforge.transport(),
+        # There is no MCP router here, and the worker fixture starts later.
+        component_transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"status": "ready"})
+        ),
         engine=engine,
         catalog_root=CATALOG_ROOT,
     )

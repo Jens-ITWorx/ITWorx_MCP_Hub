@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { CatalogPreview, ManagementApiClient } from "../contracts";
 import { safeApiMessage } from "../api";
-import { useProjectOptions } from "../hooks";
+import { useProjectChoice } from "../hooks";
+import { ProjectField } from "../components/WorkflowScope";
 import { useCan } from "../rbac-context";
 import { Modal } from "../components/Modal";
 import "../styles/platform-operations.css";
@@ -19,8 +20,8 @@ const previewErrors: Record<string, string> = {
 
 export function CatalogWorkflow({ api, initialProject = "" }: { api: ManagementApiClient; initialProject?: string }) {
   const canApply = useCan("catalog.apply");
-  const projects = useProjectOptions(api);
-  const [project, setProject] = useState(initialProject);
+  const selection = useProjectChoice(api, initialProject);
+  const { project } = selection;
   const [preview, setPreview] = useState<CatalogPreview | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "error" | "info"; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -32,8 +33,6 @@ export function CatalogWorkflow({ api, initialProject = "" }: { api: ManagementA
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => { setConfirming(false); }, [project]);
-  useEffect(() => { if (projects.length && !projects.some((item) => item.id === project)) setProject(projects[0]?.id ?? ""); }, [projects, project]);
-  useEffect(() => { if (initialProject) { setProject(initialProject); setPreview(null); setFeedback(null); } }, [initialProject]);
   const scopedPreview = preview?.scope === "project" && previewProject === project ? preview : null;
   const isCurrentProject = () => active.current && currentProject.current === project;
 
@@ -85,23 +84,13 @@ export function CatalogWorkflow({ api, initialProject = "" }: { api: ManagementA
     <section className="panel workflow-panel">
       <div className="panel-heading">
         <div>
-          <p className="eyebrow">Safe configuration</p>
           <h3>Catalog validation and preview</h3>
         </div>
       </div>
       <p className="muted">Preview validates the catalog and shows changes for the selected project. Apply rechecks that exact preview and updates only its registered routes. Shared connectors and other projects retain their configuration.</p>
       <div className="form-grid">
-        <label>Project
-          <select
-            value={project}
-            onChange={(event) => { setProject(event.target.value); setPreview(null); setFeedback(null); }}
-            disabled={projects.length === 0 || confirming || applying}
-          >
-            {projects.length === 0
-              ? <option value="">No registered projects</option>
-              : projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-        </label>
+        <ProjectField selection={selection} disabled={confirming || applying}
+          onChange={() => { setPreview(null); setFeedback(null); }} />
       </div>
       <button className="button button-secondary" onClick={() => void run()} disabled={busy || !project}>
         {applying ? "Applying…" : busy ? "Validating…" : "Validate and preview"}

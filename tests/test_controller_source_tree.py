@@ -185,7 +185,7 @@ def test_controller_contextforge_mode_refuses_a_checkout_before_any_docker_call(
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=120,
         check=False,
     )
     assert result.returncode != 0

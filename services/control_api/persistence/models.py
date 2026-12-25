@@ -7,7 +7,7 @@ external IDs and is reconciled by a later adapter.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -472,6 +472,7 @@ class AuditEventRow(Base):
             ["workspace_id"], ["workspaces.id"], name="fk_audit_events_workspace"
         ),
         sa.Index("ix_audit_events_occurred_at_id", "occurred_at", "id"),
+        sa.Index("ix_audit_events_repository_ref_occurred_at", "repository_ref", "occurred_at"),
     )
 
     id: Mapped[UUID] = mapped_column(UUID_TYPE, primary_key=True, default=uuid4)
@@ -502,6 +503,123 @@ class AuditEventRow(Base):
     error_code: Mapped[str | None] = mapped_column(sa.String(128))
     retention_until: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     operation_id: Mapped[UUID | None] = mapped_column()
+    repository_ref: Mapped[str | None] = mapped_column(sa.String(300))
+    branch: Mapped[str | None] = mapped_column(sa.String(300))
+    pull_request: Mapped[int | None] = mapped_column(sa.Integer)
+    commit_sha: Mapped[str | None] = mapped_column(sa.String(40))
+
+
+# Analytics keys never hold NULL, so they can form primary keys: an absent
+# repository, branch or tool is "", an absent project or client is NIL_UUID and
+# an absent pull request is 0. The export maps these back to null.
+NIL_UUID = UUID(int=0)
+WORK_OUTCOME_KINDS = ("pr_merged", "pr_closed_unmerged", "ci_passed", "ci_failed", "reverted")
+
+
+class WorkOutcomeRow(Base):
+    """What happened to attributed work, observed in Gitea; append-only."""
+
+    __tablename__ = "work_outcomes"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "repository_ref", "pull_request", "kind", "commit_sha", name="uq_work_outcomes_event"
+        ),
+        sa.CheckConstraint(
+            "kind IN ('pr_merged', 'pr_closed_unmerged', 'ci_passed', 'ci_failed', 'reverted')",
+            name="ck_work_outcomes_kind",
+        ),
+        sa.Index("ix_work_outcomes_repository_branch", "repository_ref", "branch"),
+        sa.Index("ix_work_outcomes_observed_at", "observed_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(UUID_TYPE, primary_key=True, default=uuid4)
+    repository_ref: Mapped[str] = mapped_column(sa.String(300), nullable=False)
+    branch: Mapped[str | None] = mapped_column(sa.String(300))
+    pull_request: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    commit_sha: Mapped[str] = mapped_column(sa.String(40), nullable=False, default="")
+    kind: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    detail: Mapped[str | None] = mapped_column(sa.String(200))
+    source: Mapped[str] = mapped_column(sa.String(16), nullable=False, default="gitea")
+
+
+class UsageRollupRow(Base):
+    """Tool calls per UTC day, project, repository, tool and client; kept indefinitely."""
+
+    __tablename__ = "usage_rollups_daily"
+
+    day: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    project_id: Mapped[UUID] = mapped_column(UUID_TYPE, primary_key=True)
+    repository_ref: Mapped[str] = mapped_column(sa.String(300), primary_key=True)
+    tool_name: Mapped[str] = mapped_column(sa.String(256), primary_key=True)
+    client_id: Mapped[UUID] = mapped_column(UUID_TYPE, primary_key=True)
+    calls: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    success: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    denied: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    error: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    rate_limited: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    duration_p50_ms: Mapped[int | None] = mapped_column(sa.Integer)
+    duration_p95_ms: Mapped[int | None] = mapped_column(sa.Integer)
+    distinct_branches: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    distinct_pull_requests: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    prs_merged: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    prs_closed_unmerged: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    ci_passed: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    ci_failed: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    reverted: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    top_error_codes: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_TYPE, default=list, nullable=False
+    )
+    computed_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+
+
+class UsageWorkKeyRow(Base):
+    """Which branch or pull request a rollup row worked on; outlives raw audit events."""
+
+    __tablename__ = "usage_work_keys_daily"
+    __table_args__ = (sa.Index("ix_usage_work_keys_repository_day", "repository_ref", "day"),)
+
+    day: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    project_id: Mapped[UUID] = mapped_column(UUID_TYPE, primary_key=True)
+    repository_ref: Mapped[str] = mapped_column(sa.String(300), primary_key=True)
+    tool_name: Mapped[str] = mapped_column(sa.String(256), primary_key=True)
+    client_id: Mapped[UUID] = mapped_column(UUID_TYPE, primary_key=True)
+    branch: Mapped[str] = mapped_column(sa.String(300), primary_key=True)
+    pull_request: Mapped[int] = mapped_column(sa.Integer, primary_key=True)
+
+
+class AnalyticsDayRow(Base):
+    """Rollup state of one UTC day; a final day is never recomputed."""
+
+    __tablename__ = "analytics_days"
+
+    day: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    event_count: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    computed_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    final: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False)
+
+
+class AnalyticsRepositoryRow(Base):
+    """Gitea owner/name behind a connector repository_ref, refreshed by the worker."""
+
+    __tablename__ = "analytics_repositories"
+
+    repository_ref: Mapped[str] = mapped_column(sa.String(300), primary_key=True)
+    owner: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    default_branch: Mapped[str | None] = mapped_column(sa.String(300))
+    refreshed_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+
+
+class AnalyticsJobRow(Base):
+    """Cadence state of one worker analytics job."""
+
+    __tablename__ = "analytics_jobs"
+
+    job: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    last_started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    last_finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(sa.String(200))
 
 
 class KnowledgeSourceRow(TimestampMixin, Base):

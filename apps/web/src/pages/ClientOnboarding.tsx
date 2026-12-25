@@ -3,7 +3,8 @@ import type { ClientOnboardingResult, ClientOnboardingStatus, GeneratedClientCon
 import { safeApiMessage } from "../api";
 import { Icon } from "../components/Icon";
 import { StatusPill } from "../components/StatusPill";
-import { useProjectEnvironments, useProjectOptions } from "../hooks";
+import { useWorkflowScope } from "../hooks";
+import { WorkflowScope } from "../components/WorkflowScope";
 import { useCan } from "../rbac-context";
 import { formatBrusselsTime, healthLabel } from "../format";
 
@@ -37,21 +38,23 @@ function CheckRow({ label, state, detail, observedAt }: { label: string; state: 
 
 export function ClientOnboarding({
   api,
+  initialProject,
+  initialEnvironment,
   clientId,
   navigate,
   onCreated,
 }: {
   api: ManagementApiClient;
+  initialProject?: string;
+  initialEnvironment?: string;
   clientId?: string;
   navigate?: (next: string) => void;
   onCreated?: (client: ClientOnboardingResult["client"]) => void;
 }) {
   const canCreate = useCan("client.create");
   const canVerify = useCan("client.verify");
-  const projects = useProjectOptions(api);
-  const [project, setProject] = useState("");
-  const environments = useProjectEnvironments(api, project);
-  const [environment, setEnvironment] = useState("");
+  const selection = useWorkflowScope(api, initialProject, initialEnvironment);
+  const { project, environment } = selection;
   const [name, setName] = useState("");
   const [kind, setKind] = useState<OnboardingClientKind>("stdio-bridge");
   const activeClientId = clientId ?? null;
@@ -80,8 +83,6 @@ export function ClientOnboarding({
     return () => { mounted.current = false; };
   }, []);
 
-  useEffect(() => { if (!project && projects[0]) setProject(projects[0].id); }, [projects, project]);
-  useEffect(() => { setEnvironment((current) => environments.includes(current) ? current : environments[0] ?? ""); }, [environments]);
   useEffect(() => {
     if (!activeClientId) {
       setStatus(null);
@@ -143,8 +144,16 @@ export function ClientOnboarding({
     ? createResult.provisioning
     : visibleStatus?.provisioning ?? null;
 
+  const clientPath = (id?: string) => {
+    const params = new URLSearchParams();
+    if (initialProject) params.set("project", initialProject);
+    if (initialProject && initialEnvironment) params.set("environment", initialEnvironment);
+    if (id) params.set("onboard", id);
+    return params.size ? `/clients?${params}` : "/clients";
+  };
+
   const openClient = (id: string) => {
-    const next = `/clients?onboard=${encodeURIComponent(id)}`;
+    const next = clientPath(id);
     if (navigate) navigate(next);
     else window.location.assign(next);
   };
@@ -233,14 +242,14 @@ export function ClientOnboarding({
     setCreateResult(null);
     setActionError("");
     setActionMessage("");
-    const next = "/clients";
+    const next = clientPath();
     if (navigate) navigate(next);
     else window.location.assign(next);
   };
 
   return <section className="panel workflow-panel onboarding-panel" aria-busy={busy !== "" || statusState === "loading"}>
     <div className="panel-heading">
-      <div><p className="eyebrow">Machine access</p><h3>Onboard a project client</h3></div>
+      <div><h3>Onboard a project client</h3></div>
       <span className="tag">Independent binding</span>
     </div>
     <p className="muted">Define a disabled Hub identity, complete its external identity hand-off, then verify the real project binding and connector. Credentials and external MCP proof stay outside this browser.</p>
@@ -254,13 +263,12 @@ export function ClientOnboarding({
     {!activeClientId ? <>
       {canCreate ? <>
         <div className="form-grid onboarding-form">
-          <label>Name<input aria-label="Name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Codex workstation" minLength={1} maxLength={128} required aria-describedby="client-name-help" /><small id="client-name-help">A recognizable operator-owned device or workflow name.</small></label>
-          <label>Client profile<select value={kind} onChange={(event) => setKind(event.target.value as OnboardingClientKind)}><option value="stdio-bridge">Codex · automatic token refresh</option><option value="native-2026">Native MCP 2026 · bearer token</option><option value="compatibility-2025">Compatibility 2025</option><option value="inspector">LAN Inspector</option></select></label>
-          <label>Project<select aria-label="Project" value={project} onChange={(event) => setProject(event.target.value)} disabled={projects.length === 0}>{projects.length === 0 ? <option value="">No registered projects</option> : projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-          <label>Environment<select aria-label="Environment" value={environment} onChange={(event) => setEnvironment(event.target.value)} disabled={environments.length === 0}>{environments.length === 0 ? <option value="">No registered environments</option> : environments.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+          <label>Name<input disabled={busy !== ""} aria-label="Name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Codex workstation" minLength={1} maxLength={128} required aria-describedby="client-name-help" /><small id="client-name-help">A recognizable operator-owned device or workflow name.</small></label>
+          <label>Client profile<select disabled={busy !== ""} value={kind} onChange={(event) => setKind(event.target.value as OnboardingClientKind)}><option value="stdio-bridge">Codex · automatic token refresh</option><option value="native-2026">Native MCP 2026 · bearer token</option><option value="compatibility-2025">Compatibility 2025</option><option value="inspector">LAN Inspector</option></select></label>
+          <WorkflowScope scope={selection} disabled={busy !== ""} />
         </div>
         {!normalizedName ? <p className="form-hint">Enter a client name to continue.</p> : null}
-        {projects.length === 0 ? <p className="notice notice-info">No registered projects are available for this identity.</p> : null}
+        {project && environment && <p className="form-hint" role="status">Target <strong>{project} / {environment}</strong>.</p>}
         <button className="button" onClick={() => void create()} disabled={busy !== "" || !readyToCreate}>{busy === "create" ? "Creating pending client…" : <>Create pending client <Icon name="arrow" size={15} /></>}</button>
       </> : <div className="notice notice-info">Client creation requires the admin role. An operator can resume an existing onboarding link when one is provided.</div>}
       <p className="external-provisioning-note"><span aria-hidden="true">i</span><span><strong>External identity provisioning is a separate administrator task.</strong> The Hub creates a pending identity and shows secret-free setup details; it does not create an Authentik account or credential.</span></p>
@@ -277,7 +285,7 @@ export function ClientOnboarding({
       {statusError ? <p className="error-text" role="alert">{statusError}</p> : null}
 
       {visibleConfig ? <div className="onboarding-config">
-        <div className="panel-heading"><div><p className="eyebrow">Secret-free client configuration</p><h4>External hand-off details</h4>{createResult?.client.id === activeClientId ? <p className="onboarding-created-title">Client created: {createResult.client.name}</p> : null}</div><button className="button button-small button-secondary" onClick={() => void copyConfig()} disabled={!visibleProvisioning}>Copy safe config</button></div>
+        <div className="panel-heading"><div><h4>External hand-off details</h4>{createResult?.client.id === activeClientId ? <p className="onboarding-created-title">Client created: {createResult.client.name}</p> : null}</div><button className="button button-small button-secondary" onClick={() => void copyConfig()} disabled={!visibleProvisioning}>Copy safe config</button></div>
         <dl>
           <div><dt>Client profile</dt><dd>{visibleConfig.kind}</dd></div>
           <div><dt>Protocol version</dt><dd>{visibleConfig.protocolVersion}</dd></div>
@@ -299,7 +307,7 @@ export function ClientOnboarding({
 
       {visibleStatus ? <div className="onboarding-stage-grid">
         <section className="onboarding-stage-card" aria-labelledby="onboarding-provision-title">
-          <div className="onboarding-stage-heading"><span className="stage-number">2</span><div><p className="eyebrow">Provision</p><h4 id="onboarding-provision-title">External identity hand-off</h4></div></div>
+          <div className="onboarding-stage-heading"><span className="stage-number">2</span><div><h4 id="onboarding-provision-title">External identity hand-off</h4></div></div>
           <p className="muted">Complete these steps with the identity administrator. The Hub never provisions the external account, grants OAuth scopes or handles its credential.</p>
           <dl className="onboarding-checks">
             <CheckRow label="External subject" state={visibleStatus.checks.externalSubject.state} detail={visibleStatus.checks.externalSubject.detail} />
@@ -310,7 +318,7 @@ export function ClientOnboarding({
         </section>
 
         <section className="onboarding-stage-card" aria-labelledby="onboarding-verify-title">
-          <div className="onboarding-stage-heading"><span className="stage-number">3</span><div><p className="eyebrow">Verify</p><h4 id="onboarding-verify-title">Hub checks and MCP proof</h4></div></div>
+          <div className="onboarding-stage-heading"><span className="stage-number">3</span><div><h4 id="onboarding-verify-title">Hub checks and MCP proof</h4></div></div>
           <dl className="onboarding-checks">
             <CheckRow label="Catalog binding" state={visibleStatus.checks.catalog.state} detail={visibleStatus.checks.catalog.detail} />
             <CheckRow label="Connector" state={visibleStatus.checks.connector.state} detail={visibleStatus.checks.connector.detail} observedAt={visibleStatus.checks.connector.observedAt} />

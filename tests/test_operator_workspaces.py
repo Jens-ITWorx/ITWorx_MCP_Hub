@@ -97,6 +97,9 @@ def _login(client: TestClient, provider: FakeOIDCProvider) -> str:
     login = client.get("/auth/login", follow_redirects=False)
     query = parse_qs(urlparse(login.headers["location"]).query)
     code = provider.authorize(login.headers["location"])
+    client.cookies.update(
+        {k: v.value for k, v in SimpleCookie(login.headers["set-cookie"]).items()}
+    )
     callback = client.get(
         "/auth/callback",
         params={"code": code, "state": query["state"][0]},

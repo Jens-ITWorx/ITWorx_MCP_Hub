@@ -16,6 +16,19 @@ from .engine import DecisionTrace
 
 _SECRET_VALUE = re.compile(r"(?:bearer\s+|eyJ[A-Za-z0-9_-]{20,}|-----BEGIN[^-]+-----)", re.I)
 
+TOOL_INVOCATION_EVENT = "mcp.tool.invoked"
+TOOL_INVOCATION_RETENTION = timedelta(days=30)
+# Security and administrative events, and any type not listed here, are kept longer.
+RECORD_RETENTION = timedelta(days=365)
+
+
+def audit_retention_until(event_type: str, occurred_at: datetime) -> datetime:
+    """Deadline after which the detailed audit row may be purged."""
+    if event_type == TOOL_INVOCATION_EVENT:
+        return occurred_at + TOOL_INVOCATION_RETENTION
+    return occurred_at + RECORD_RETENTION
+
+
 _SENSITIVE = re.compile(
     r"(?:password|secret|token|private|authorization|cookie|credential|api[_-]?key)", re.I
 )
@@ -62,6 +75,7 @@ class AuditEvent(BaseModel):
     project: str = Field(min_length=1, max_length=128)
     environment: str = Field(min_length=1, max_length=32)
     principal: str = Field(min_length=1, max_length=256)
+    principal_issuer: str | None = Field(default=None, max_length=512)
     client_id: UUID | None = None
     tool: str = Field(min_length=1, max_length=256)
     policy_decision: str
@@ -73,6 +87,10 @@ class AuditEvent(BaseModel):
     outcome: str = Field(pattern=r"^(success|denied|error|rate_limited)$")
     error_code: str | None = None
     retention_until: datetime | None = None
+    repository_ref: str | None = Field(default=None, max_length=300)
+    branch: str | None = Field(default=None, max_length=300)
+    pull_request: int | None = Field(default=None, ge=1, le=2_147_483_647)
+    commit_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
 
     @classmethod
     def from_context(
@@ -87,19 +105,26 @@ class AuditEvent(BaseModel):
     ) -> AuditEvent:
         import time
 
-        raw = json.dumps(dict(context.arguments), sort_keys=True, default=str).encode()
+        # The router records call metadata in ``arguments`` and passes a digest of
+        # the caller's own arguments, so two different calls stay distinguishable.
+        digest = getattr(context, "arguments_digest", None)
+        if digest is None:
+            raw = json.dumps(dict(context.arguments), sort_keys=True, default=str).encode()
+            digest = hashlib.sha256(raw).hexdigest()
+        attribution = getattr(context, "attribution", None)
         return cls(
             trace_id=trace.trace_id,
             workspace=context.workspace,
             project=context.project,
             environment=context.environment,
             principal=context.principal,
+            principal_issuer=getattr(context, "principal_issuer", None),
             client_id=context.client_id,
             tool=context.tool,
             policy_decision=trace.decision.value,
             matched_rule_ids=trace.matched_rule_ids,
             policy_trace=tuple(item.model_dump(mode="json") for item in trace.steps),
-            arguments_hash=hashlib.sha256(raw).hexdigest(),
+            arguments_hash=digest,
             sanitized_arguments=sanitize_arguments(
                 {
                     **dict(context.arguments),
@@ -109,7 +134,11 @@ class AuditEvent(BaseModel):
             duration_ms=min(120_000, int((time.monotonic() - started) * 1000)),
             outcome=outcome,
             error_code=error_code,
-            retention_until=datetime.now(UTC) + timedelta(days=30),
+            retention_until=audit_retention_until(TOOL_INVOCATION_EVENT, datetime.now(UTC)),
+            repository_ref=attribution.repository_ref if attribution else None,
+            branch=attribution.branch if attribution else None,
+            pull_request=attribution.pull_request if attribution else None,
+            commit_sha=attribution.commit_sha if attribution else None,
         )
 
 

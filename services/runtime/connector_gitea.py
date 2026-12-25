@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from connectors.gitea import DulwichChangesetWorkspace, GiteaConnector
 from connectors.gitea.heavy_job_guard import HeavyJobSlotGuard, parse_slot_url
 from connectors.gitea.merge_policy import parse_merge_policies
+from connectors.gitea.server import describe_parameters, without_titles
 from packages.connector_kit import (
     ConnectorContext,
     FileTokenProvider,
@@ -73,10 +74,28 @@ class ResearchResult(BaseModel):
     url: str
 
 
+class ResearchGap(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    repositoryRef: str
+    reason: str
+
+
+class ResearchCoverage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    repositories: int
+    searched: int
+    complete: bool
+    notSearched: list[ResearchGap]
+    filesRead: int
+
+
 class ResearchSearchOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     results: list[ResearchResult] = Field(max_length=20)
+    coverage: ResearchCoverage
 
 
 class ResearchFetchOutput(BaseModel):
@@ -111,14 +130,8 @@ def _project_slugs(value: str) -> set[str]:
     return projects
 
 
-def build_connector() -> tuple[GiteaConnector, set[str]]:
-    merge_policies = parse_merge_policies(
-        os.environ.get("GITEA_MERGE_VALIDATION_POLICIES_JSON", "[]")
-    )
-    heavy_job_guard = HeavyJobSlotGuard(
-        parse_slot_url(os.environ.get("APPOPS_HEAVY_JOB_SLOT_URL", ""))
-    )
-    raw = load_json_environment("GITEA_REPOSITORIES_JSON", list)
+def bootstrap_repositories(raw: list[Any]) -> tuple[list[RegisteredRepository], set[str]]:
+    """Parse GITEA_REPOSITORIES_JSON into registered repositories and their project slugs."""
     repositories: list[RegisteredRepository] = []
     projects: set[str] = set()
     for item in raw:
@@ -141,6 +154,19 @@ def build_connector() -> tuple[GiteaConnector, set[str]]:
                 private=bool(item.get("private", True)),
             )
         )
+    return repositories, projects
+
+
+def build_connector() -> tuple[GiteaConnector, set[str]]:
+    merge_policies = parse_merge_policies(
+        os.environ.get("GITEA_MERGE_VALIDATION_POLICIES_JSON", "[]")
+    )
+    heavy_job_guard = HeavyJobSlotGuard(
+        parse_slot_url(os.environ.get("APPOPS_HEAVY_JOB_SLOT_URL", ""))
+    )
+    repositories, projects = bootstrap_repositories(
+        load_json_environment("GITEA_REPOSITORIES_JSON", list)
+    )
     if not repositories:
         raise ValueError("at least one Gitea repository must be registered")
     bootstrap_projects = set(projects)
@@ -406,9 +432,7 @@ def build_server() -> MCPServer[Any]:
     def register_page_tool(name: str, method: Any) -> None:
         descriptions = {
             "gitea.branch.list": "List branches in one registered Gitea repository, read-only.",
-            "gitea.commit.list": "List commits in one registered Gitea repository, read-only.",
             "gitea.release.list": "List releases in one registered Gitea repository, read-only.",
-            "gitea.issue.list": "List issues in one registered Gitea repository, read-only.",
         }
 
         def page_tool(
@@ -428,12 +452,43 @@ def build_server() -> MCPServer[Any]:
 
         page_tool.__name__ = name.replace(".", "_")
         page_tool.__doc__ = descriptions[name]
-        server.add_tool(page_tool, name=name, annotations=READ_ONLY_TOOL, structured_output=True)
+        # Unlike add_tool, this decorator keeps the structured Gitea error for clients.
+        server.tool(name=name, annotations=READ_ONLY_TOOL, structured_output=True)(page_tool)
 
     register_page_tool("gitea.branch.list", connector.branch_list)
-    register_page_tool("gitea.commit.list", connector.commit_list)
     register_page_tool("gitea.release.list", connector.release_list)
-    register_page_tool("gitea.issue.list", connector.issue_list)
+
+    @server.tool(name="gitea.commit.list", annotations=READ_ONLY_TOOL, structured_output=True)
+    def commit_list(
+        repositoryRef: str,
+        context: Context[Any, Any],
+        branch: str | None = None,
+        limit: int = 25,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """List commits of one branch in one registered Gitea repository, read-only."""
+        return connector.commit_list(
+            current(context),
+            repositoryRef,
+            branch=branch,
+            page=PageRequest(limit=limit, cursor=cursor),
+        )
+
+    @server.tool(name="gitea.issue.list", annotations=READ_ONLY_TOOL, structured_output=True)
+    def issue_list(
+        repositoryRef: str,
+        context: Context[Any, Any],
+        state: Literal["open", "closed", "all"] = "open",
+        limit: int = 25,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """List open issues in one registered Gitea repository; use state to widen."""
+        return connector.issue_list(
+            current(context),
+            repositoryRef,
+            state=state,
+            page=PageRequest(limit=limit, cursor=cursor),
+        )
 
     @server.tool(name="gitea.pullrequest.list", annotations=READ_ONLY_TOOL, structured_output=True)
     def pullrequest_list(
@@ -558,7 +613,7 @@ def build_server() -> MCPServer[Any]:
 
     @server.tool(name="search", annotations=READ_ONLY_TOOL, structured_output=True)
     def research_search(query: str, context: Context[Any, Any]) -> ResearchSearchOutput:
-        """Search private Gitea repository documents for Deep Research and citations."""
+        """Search every private Gitea repository for citable documents; coverage names gaps."""
         return ResearchSearchOutput.model_validate(
             connector.research_search(current(context), query)
         )
@@ -980,6 +1035,10 @@ def build_server() -> MCPServer[Any]:
         """Delete a merged/closed-PR branch with an exact SHA lock and no open PR reference."""
         return connector.branch_delete(current(context), repositoryRef, branch, expectedHeadSha)
 
+    for tool in server._tool_manager.list_tools():
+        tool.parameters = describe_parameters(tool.name, tool.parameters)
+        if tool.fn_metadata.output_schema is not None:
+            tool.fn_metadata.output_schema = without_titles(tool.fn_metadata.output_schema)
     return server
 
 

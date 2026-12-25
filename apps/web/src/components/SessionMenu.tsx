@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { logoutSession, safeApiMessage } from "../api";
 import type { ManagementRole } from "../contracts";
+import { Icon } from "./Icon";
 import { SessionIdentityPanel } from "./SessionIdentityPanel";
 
 export function SessionMenu({ subject, roles }: { subject: string | null; roles: ManagementRole[] }) {
@@ -23,19 +24,21 @@ export function SessionMenu({ subject, roles }: { subject: string | null; roles:
     }
   };
   return <div className="session-menu">
-    <span className="tag">Authenticated</span>
-    <div className="session-identity">
-      <span className="avatar" aria-hidden="true">{initial}</span>
-      <span><strong>{subject ?? "Authenticated user"}</strong><small>{roles.join(" · ") || "No management role"}</small></span>
-    </div>
-    <details className="session-account-help"><summary>Account and access</summary><SessionIdentityPanel subject={subject} roles={roles} /></details>
+    <details className="session-account-help">
+      <summary aria-label={`Account and access: ${subject ?? "Authenticated user"}`}>
+        <span className="avatar" aria-hidden="true">{initial}</span>
+        <span className="session-identity"><strong>{subject ?? "Authenticated user"}</strong><small>{roles.join(" · ") || "No management role"}</small></span>
+      </summary>
+      <SessionIdentityPanel subject={subject} roles={roles} />
+    </details>
     <button
-      className="button button-small button-secondary session-signout"
+      className="button button-small button-quiet session-signout"
       type="button"
       aria-disabled={busy}
       aria-busy={busy}
+      title="Sign out"
       onClick={() => void signOut()}
-    >{busy ? "Signing out…" : "Sign out"}</button>
+    ><Icon name="signout" size={16} /><span>{busy ? "Signing out…" : "Sign out"}</span></button>
     {error ? <span className="session-error" role="alert">{error}</span> : null}
   </div>;
 }

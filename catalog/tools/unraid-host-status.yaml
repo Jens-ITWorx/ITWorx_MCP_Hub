@@ -32,7 +32,10 @@
           "maxLength": 255
         },
         "uptimeSeconds": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 0
         },
         "cpuPercent": {
@@ -44,7 +47,10 @@
           "maximum": 100
         },
         "memoryUsedBytes": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 0
         },
         "memoryTotalBytes": {

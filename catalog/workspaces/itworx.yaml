@@ -1,0 +1,20 @@
+{
+  "apiVersion": "hub.example.com/v1alpha1",
+  "kind": "Workspace",
+  "metadata": {
+    "name": "ITWorx",
+    "slug": "itworx"
+  },
+  "spec": {
+    "defaultTimezone": "Europe/Brussels",
+    "visibility": "private",
+    "defaultDecision": "deny",
+    "auditRetentionDays": 365,
+    "allowedEnvironments": [
+      "dev",
+      "test",
+      "staging",
+      "prod"
+    ]
+  }
+}

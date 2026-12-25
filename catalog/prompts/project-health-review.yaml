@@ -7,7 +7,7 @@
   },
   "spec": {
     "promptName": "project-health-review",
-    "description": "Review project health using only authorized read-only status, deployment, container and observability capabilities.",
+    "description": "Review project health using only authorized read-only container capabilities.",
     "argumentsSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -33,15 +33,12 @@
       "project:{project}:read"
     ],
     "allowedToolPatterns": [
-      "project.status.*",
-      "deployment.*",
-      "unraid.container.*",
-      "observability.health.*"
+      "unraid.container.*"
     ],
     "messages": [
       {
         "role": "user",
-        "text": "Review project health using only authorized read-only status, deployment, container and observability capabilities. Show evidence, separate facts from inference, respect output limits, and do not perform or conceal write actions."
+        "text": "Review project health using only authorized read-only container capabilities. Show evidence, separate facts from inference, respect output limits, and do not perform or conceal write actions."
       }
     ]
   }

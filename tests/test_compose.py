@@ -10,6 +10,8 @@ from pathlib import Path
 
 import yaml
 
+from scripts.promotion_preflight import _ComposeMergeLoader
+
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / "infrastructure" / "compose" / "docker-compose.yml"
 
@@ -64,7 +66,12 @@ class ComposeContractTests(unittest.TestCase):
     def test_only_edge_services_publish_ports(self) -> None:
         for name, service in self.document["services"].items():
             if service.get("ports"):
-                self.assertIn(name, {"web", "dataplane-router", "inspector"})
+                self.assertIn(name, {"web", "dataplane-router", "inspector", "control-api"})
+        # The control API is published for the host-side analytics pull only, on loopback.
+        self.assertEqual(
+            self.document["services"]["control-api"]["ports"],
+            ["127.0.0.1:${HUB_ANALYTICS_PORT:-18444}:8081"],
+        )
 
     def test_broker_is_internal_and_only_socket_consumer(self) -> None:
         broker = self.document["services"]["docker-read-broker"]
@@ -288,6 +295,20 @@ class ComposeContractTests(unittest.TestCase):
             "${HUB_UPSTREAM_QUEUE_TIMEOUT_SECONDS:-5}",
         )
 
+    def test_router_metrics_token_is_passed_through_and_off_by_default(self) -> None:
+        services = self.document["services"]
+        self.assertEqual(
+            services["dataplane-router"]["environment"]["HUB_METRICS_TOKEN"],
+            "${HUB_METRICS_TOKEN:-}",
+        )
+        # Only the router serves metrics; nobody else should hold its token.
+        holders = [
+            name
+            for name, service in services.items()
+            if "HUB_METRICS_TOKEN" in (service.get("environment") or {})
+        ]
+        self.assertEqual(holders, ["dataplane-router"])
+
     def test_public_oauth_contract_is_shared_by_web_and_dataplane(self) -> None:
         web = self.document["services"]["web"]["environment"]
         router = self.document["services"]["dataplane-router"]["environment"]
@@ -298,6 +319,21 @@ class ComposeContractTests(unittest.TestCase):
                 "${HUB_MCP_ADDITIONAL_OIDC_ISSUER:-",
                 environment["HUB_MCP_ADDITIONAL_OIDC_ISSUER"],
             )
+
+    def test_worker_reads_gitea_with_its_own_optional_token(self) -> None:
+        worker = self.document["services"]["worker"]
+        gitea = self.document["services"]["connector-gitea"]
+        self.assertIn("worker_gitea_token", worker["secrets"])
+        self.assertIn("worker_gitea_token", self.document["secrets"])
+        self.assertIn("hub-egress", worker["networks"])
+        environment = worker["environment"]
+        self.assertEqual(environment["WORKER_GITEA_TOKEN_FILE"], "/run/secrets/worker_gitea_token")
+        # Optional at start-up: without a usable token the worker only skips outcome linking.
+        self.assertNotIn("worker_gitea_token", environment["REQUIRED_SECRET_FILES"])
+        for name in ("GITEA_ENDPOINT", "GITEA_REPOSITORIES_JSON", "GITEA_AUTO_DISCOVER_PROJECT"):
+            self.assertEqual(environment[name], gitea["environment"][name], name)
+        self.assertEqual(environment["HUB_AUDIT_PURGE_ENABLED"], "${HUB_AUDIT_PURGE_ENABLED:-true}")
+        self.assertNotIn("worker_gitea_token", gitea["secrets"])
 
     def test_worker_health_requires_runtime_and_public_surface_readiness(self) -> None:
         healthcheck = self.document["services"]["worker"]["healthcheck"]
@@ -354,7 +390,9 @@ class ComposeContractTests(unittest.TestCase):
             "hub_session_signing_key",
             "gitea_mcp_token",
             "gitea_mcp_write_token",
+            "worker_gitea_token",
             "stitch_api_key",
+            "devrunbook_hub_token",
             "redis_password",
         )
         with tempfile.TemporaryDirectory() as secrets_dir:
@@ -402,32 +440,33 @@ class ComposeContractTests(unittest.TestCase):
                 f"{name} retains a build definition; local build fallback is possible",
             )
 
-    def test_autodeploy_builds_every_owned_service_with_controller_provenance(self) -> None:
-        overlay = yaml.safe_load(
+    def test_autodeploy_builds_every_owned_service_with_project_build_metadata(self) -> None:
+        overlay = yaml.load(
             (ROOT / "infrastructure/compose/docker-compose.autodeploy.yml").read_text(
                 encoding="utf-8"
-            )
+            ),
+            Loader=_ComposeMergeLoader,  # noqa: S506 - SafeLoader with Compose reset support
         )
         owned = {name for name, service in self.document["services"].items() if "build" in service}
         self.assertTrue(owned)
+        overlay_text = (ROOT / "infrastructure/compose/docker-compose.autodeploy.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("APPOPS", overlay_text)
         for name in owned:
             with self.subTest(service=name):
                 self.assertIn(name, overlay["services"])
                 service = overlay["services"][name]
-                self.assertIn("${GITEA_COMMIT_SHA:?", service["image"])
+                self.assertTrue(service["image"].endswith(":${HUB_SOURCE_REVISION:-local}"))
+                target = "native-service" if name in {"web", "worker"} else None
+                self.assertEqual(service["build"].get("target"), target)
                 arguments = service["build"].get("args", {})
-                self.assertEqual(
-                    arguments.get("GIT_REVISION"),
-                    "${GITEA_COMMIT_SHA:?GITEA_COMMIT_SHA is required}",
-                )
-                self.assertEqual(
-                    arguments.get("BUILD_DATE"),
-                    "${APPOPS_BUILD_DATE:?APPOPS_BUILD_DATE is required}",
-                )
                 for argument, value in {
-                    "GIT_SOURCE_TREE": "${APPOPS_SOURCE_TREE:?APPOPS_SOURCE_TREE is required}",
-                    "IMAGE_VERSION": "${APPOPS_BUILD_ID:?APPOPS_BUILD_ID is required}",
-                    "SOURCE_DATE_EPOCH": "${SOURCE_DATE_EPOCH:?SOURCE_DATE_EPOCH is required}",
+                    "GIT_REVISION": "${HUB_SOURCE_REVISION:-local}",
+                    "GIT_SOURCE_TREE": "${HUB_SOURCE_TREE:-unknown}",
+                    "IMAGE_VERSION": "${HUB_BUILD_ID:-local}",
+                    "SOURCE_DATE_EPOCH": "${SOURCE_DATE_EPOCH:-0}",
+                    "BUILD_DATE": "${HUB_BUILD_DATE:-1970-01-01T00:00:00Z}",
                 }.items():
                     self.assertEqual(arguments.get(argument), value, name)
                 original_arguments = self.document["services"][name]["build"].get("args", {})
@@ -491,16 +530,16 @@ class ComposeContractTests(unittest.TestCase):
                     "SECRETS_DIR": secrets_dir,
                     "COMPOSE_PROFILES": "",
                     "CONNECTOR_INGESTION_IMAGE": f"registry.example.test/intake@sha256:{'b' * 64}",
-                    "GITEA_COMMIT_SHA": revision,
-                    "APPOPS_BUILD_DATE": built_at,
-                    "APPOPS_SOURCE_TREE": source_tree,
-                    "APPOPS_BUILD_ID": image_version,
+                    "HUB_SOURCE_REVISION": revision,
+                    "HUB_BUILD_DATE": built_at,
+                    "HUB_SOURCE_TREE": source_tree,
+                    "HUB_BUILD_ID": image_version,
                     "SOURCE_DATE_EPOCH": source_date_epoch,
                 },
             )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         rendered = json.loads(completed.stdout)
-        self.assertEqual(len(rendered["services"]), 17)
+        self.assertEqual(len(rendered["services"]), 18)
         self.assertEqual(
             rendered["services"]["connector-ingestion"]["image"],
             f"registry.example.test/intake@sha256:{'b' * 64}",
@@ -535,6 +574,7 @@ class ComposeContractTests(unittest.TestCase):
             "itworx-mcp-hub-connector-projectbrain-1",
             "itworx-mcp-hub-connector-appops-1",
             "itworx-mcp-hub-connector-stitch-1",
+            "itworx-mcp-hub-connector-devrunbook-1",
             "itworx-mcp-hub-docker-read-broker-1",
         }
 

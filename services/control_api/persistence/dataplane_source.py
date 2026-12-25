@@ -26,6 +26,8 @@ from .models import (
     VirtualServerRow,
 )
 
+_URL = TypeAdapter(AnyHttpUrl)
+
 
 class SqlAlchemyAliasSource:
     """Projects only enabled Hub virtual servers and active explicit bindings."""
@@ -33,7 +35,7 @@ class SqlAlchemyAliasSource:
     def __init__(self, session: Session, *, workspace_id: Any, gateway_base_url: str) -> None:
         self.session = session
         self.workspace_id = workspace_id
-        base = TypeAdapter(AnyHttpUrl).validate_python(gateway_base_url)
+        base = _URL.validate_python(gateway_base_url)
         internal_contextforge = (
             base.scheme == "http"
             and base.host in {"contextforge", "contextforge-control"}
@@ -50,62 +52,61 @@ class SqlAlchemyAliasSource:
         self.internal_contextforge = internal_contextforge
 
     def aliases(self) -> tuple[AliasRecord, ...]:
-        projects = {
-            row.id: row
-            for row in self.session.scalars(
-                select(ProjectRow).where(ProjectRow.workspace_id == self.workspace_id)
-            ).all()
-        }
-        environments = {
-            row.id: row
-            for row in self.session.scalars(
-                select(EnvironmentRow).where(EnvironmentRow.workspace_id == self.workspace_id)
-            ).all()
-        }
-        clients = {
-            row.id: row
-            for row in self.session.scalars(
-                select(ClientRow).where(ClientRow.workspace_id == self.workspace_id)
-            ).all()
-        }
+        # Keep the workspace constraint on each joined table, even with valid foreign keys.
         bindings_by_server: dict[Any, list[ClientBinding]] = defaultdict(list)
-        for row in self.session.scalars(
-            select(ClientBindingRow).where(
+        bindings = (
+            select(
+                ClientBindingRow.virtual_server_id,
+                ClientRow.id,
+                ClientRow.issuer,
+                ClientRow.subject,
+            )
+            .join(ClientRow, ClientRow.id == ClientBindingRow.client_id)
+            .where(
                 ClientBindingRow.workspace_id == self.workspace_id,
                 ClientBindingRow.enabled.is_(True),
+                ClientRow.workspace_id == self.workspace_id,
+                ClientRow.status == "active",
             )
-        ).all():
-            client = clients.get(row.client_id)
-            if client is None or client.status != "active":
-                continue
-            bindings_by_server[row.virtual_server_id].append(
+        )
+        for binding in self.session.execute(bindings):
+            bindings_by_server[binding.virtual_server_id].append(
                 ClientBinding(
-                    client_id=client.id,
-                    issuer=client.issuer,
-                    subject=client.subject,
+                    client_id=binding.id,
+                    issuer=binding.issuer,
+                    subject=binding.subject,
                     enabled=True,
                 )
             )
         values: list[AliasRecord] = []
-        for server in self.session.scalars(
-            select(VirtualServerRow).where(
+        servers = (
+            select(
+                VirtualServerRow.id,
+                VirtualServerRow.project_id,
+                VirtualServerRow.gateway_external_id,
+                VirtualServerRow.record_metadata,
+                ProjectRow.slug,
+                EnvironmentRow.name,
+            )
+            .select_from(VirtualServerRow)
+            .join(ProjectRow, ProjectRow.id == VirtualServerRow.project_id)
+            .join(EnvironmentRow, EnvironmentRow.id == VirtualServerRow.environment_id)
+            .where(
                 VirtualServerRow.workspace_id == self.workspace_id,
+                ProjectRow.workspace_id == self.workspace_id,
+                EnvironmentRow.workspace_id == self.workspace_id,
                 VirtualServerRow.enabled.is_(True),
                 VirtualServerRow.health_state.in_(("healthy", "degraded")),
+                EnvironmentRow.name.in_(("dev", "test", "staging", "prod")),
             )
-        ).all():
+        )
+        for server in self.session.execute(servers):
             if self.internal_contextforge and not server.gateway_external_id:
-                continue
-            project = projects.get(server.project_id)
-            environment = environments.get(server.environment_id)
-            if project is None or environment is None:
-                continue
-            if environment.name not in {"dev", "test", "staging", "prod"}:
                 continue
             metadata = server.record_metadata
             endpoint_alias = metadata.get("endpointAlias") if isinstance(metadata, dict) else None
             if not isinstance(endpoint_alias, str):
-                endpoint_alias = f"/mcp/{project.slug}/{environment.name}"
+                endpoint_alias = f"/mcp/{server.slug}/{server.name}"
             try:
                 if self.internal_contextforge:
                     external_id = server.gateway_external_id or ""
@@ -117,12 +118,12 @@ class SqlAlchemyAliasSource:
                     upstream = f"{self.gateway_base_url}{endpoint_alias}"
                 values.append(
                     AliasRecord(
-                        project_slug=project.slug,
+                        project_slug=server.slug,
                         workspace_id=self.workspace_id,
-                        project_id=project.id,
-                        environment=cast(EnvironmentName, environment.name),
+                        project_id=server.project_id,
+                        environment=cast(EnvironmentName, server.name),
                         alias=endpoint_alias,
-                        upstream_url=TypeAdapter(AnyHttpUrl).validate_python(upstream),
+                        upstream_url=_URL.validate_python(upstream),
                         enabled=True,
                         protocol_revisions=tuple(SUPPORTED_PROTOCOLS),
                         bindings=tuple(bindings_by_server.get(server.id, ())),

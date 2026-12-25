@@ -16,16 +16,11 @@
       "environment:prod:observe"
     ],
     "toolAllowPatterns": [
-      "project.status.get",
       "unraid.container.list",
       "unraid.container.inspect",
       "unraid.container.health",
       "unraid.container.logs",
-      "unraid.project.summary",
-      "deployment.project.status",
-      "deployment.stack.inspect",
-      "observability.health.summary",
-      "observability.logs.search"
+      "unraid.project.summary"
     ],
     "toolDenyPatterns": [
       "*.execute",

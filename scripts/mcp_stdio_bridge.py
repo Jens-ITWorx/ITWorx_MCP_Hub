@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Any
-
-import httpx
+from urllib.parse import urlencode, urlsplit
 
 # Codex can launch this bridge while another repository is the working directory.
 # Resolve imports relative to this checkout instead of relying on the caller's cwd.
@@ -21,10 +22,84 @@ if str(_ROOT_DIR) not in sys.path:
 
 from packages.hub_clients import StdioBridge  # noqa: E402
 
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# Reuse a connection only while the server certainly keeps it open. A call that
+# fails halfway on a stale connection cannot be repeated safely.
+KEEP_ALIVE_SECONDS = 4.0
+
+
+@dataclass(frozen=True)
+class HttpResponse:
+    status_code: int
+    headers: Mapping[str, str]
+    content: bytes
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8")
+
+    def json(self) -> Any:
+        return json.loads(self.content)
+
+    def raise_for_status(self) -> None:
+        # Redirects are refused as well: they would carry the token elsewhere.
+        if not 200 <= self.status_code < 300:
+            raise ConnectionError(f"upstream answered HTTP {self.status_code}")
+
+
+class HttpsClient:
+    """HTTPS POST with the standard library alone.
+
+    An MCP client starts this bridge for every session and gives up after about
+    30 seconds. Importing httpx took up to nine of those on a busy workstation.
+    """
+
+    def __init__(self, *, timeout: float) -> None:
+        self.timeout = timeout
+        self._connection: http.client.HTTPSConnection | None = None
+        self._origin: tuple[str, int] | None = None
+        self._last_used = 0.0
+
+    def post(self, url: str, *, body: bytes, headers: Mapping[str, str]) -> HttpResponse:
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname:
+            raise ValueError("the bridge only talks HTTPS")
+        connection = self._connect((parts.hostname, parts.port or 443))
+        target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        try:
+            connection.request("POST", target, body=body, headers=dict(headers))
+            response = connection.getresponse()
+            content = response.read(MAX_RESPONSE_BYTES + 1)
+        except (OSError, http.client.HTTPException):
+            self.close()
+            raise
+        if len(content) > MAX_RESPONSE_BYTES:
+            self.close()
+            raise ValueError("upstream response is too large")
+        self._last_used = monotonic()
+        return HttpResponse(
+            status_code=response.status,
+            headers={name.lower(): value for name, value in response.getheaders()},
+            content=content,
+        )
+
+    def _connect(self, origin: tuple[str, int]) -> http.client.HTTPSConnection:
+        fresh = monotonic() - self._last_used < KEEP_ALIVE_SECONDS
+        if self._connection is None or self._origin != origin or not fresh:
+            self.close()
+            self._connection = http.client.HTTPSConnection(*origin, timeout=self.timeout)
+            self._origin = origin
+        return self._connection
+
+    def close(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+
 
 class HttpTransport:
     def __init__(self) -> None:
-        self.client = httpx.Client(timeout=30.0, follow_redirects=False)
+        self.client = HttpsClient(timeout=30.0)
         self._session_id: str | None = None
 
     def send(
@@ -37,7 +112,8 @@ class HttpTransport:
         }
         if self._session_id is not None:
             headers["Mcp-Session-Id"] = self._session_id
-        response = self.client.post(endpoint, json=dict(request), headers=headers)
+        body = json.dumps(dict(request), separators=(",", ":")).encode("utf-8")
+        response = self.client.post(endpoint, body=body, headers=headers)
         response.raise_for_status()
         session_id = response.headers.get("mcp-session-id")
         if session_id is not None:
@@ -87,7 +163,7 @@ class ClientCredentialsTokenProvider:
         self.scope = scope
         self._token: str | None = None
         self._refresh_at = 0.0
-        self._client = httpx.Client(timeout=15.0, follow_redirects=False)
+        self._client = HttpsClient(timeout=15.0)
 
     def __call__(self) -> str:
         now = monotonic()
@@ -98,13 +174,18 @@ class ClientCredentialsTokenProvider:
         try:
             response = self._client.post(
                 self.token_endpoint,
-                data={
-                    "grant_type": "client_credentials",
-                    "client_id": self.client_id,
-                    "client_secret": credential,
-                    "scope": self.scope,
+                body=urlencode(
+                    {
+                        "grant_type": "client_credentials",
+                        "client_id": self.client_id,
+                        "client_secret": credential,
+                        "scope": self.scope,
+                    }
+                ).encode("ascii"),
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/x-www-form-urlencoded",
                 },
-                headers={"Accept": "application/json"},
             )
             response.raise_for_status()
             payload = response.json()

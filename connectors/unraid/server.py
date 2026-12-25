@@ -27,6 +27,19 @@ class RegisteredContainer:
         self.environment = environment
 
 
+def _matches_state(item: dict[str, Any], state: str | None) -> bool:
+    running = item.get("state") == "running"
+    if state in (None, "all"):
+        return True
+    if state == "running":
+        return running
+    if state == "stopped":
+        return not running
+    if state == "unhealthy":
+        return item.get("health") == "unhealthy"
+    raise ValueError("state must be one of all, running, stopped, unhealthy")
+
+
 class UnraidConnector:
     connector_type = "unraid"
     version = "1.0.0"
@@ -96,8 +109,14 @@ class UnraidConnector:
         state: str | None = None,
         page: PageRequest | None = None,
     ) -> dict[str, Any]:
-        result = self.client.containers(context, state)
-        return self._page_items(context, result.get("items", []), page, "containers")
+        # Docker knows neither "stopped" nor "unhealthy", so the broker cannot filter
+        # on them; it only ever returns this project's few registered containers.
+        items = [
+            item
+            for item in self.client.containers(context).get("items", [])
+            if _matches_state(item, state)
+        ]
+        return self._page_items(context, items, page, "containers")
 
     @governed_tool("unraid.container.inspect")
     def container_inspect(self, context: ConnectorContext, container_ref: str) -> dict[str, Any]:

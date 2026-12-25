@@ -30,6 +30,9 @@ from services.control_api.auth.models import ManagementRole, PrincipalKind
 from services.control_api.auth.provider import OIDCProviderClient
 from services.control_api.auth.router import build_auth_router
 
+# The value of the login cookie; complete_login needs the one begin_login got.
+BROWSER = "b" * 43
+
 
 class AuthFixture(unittest.TestCase):
     def setUp(self) -> None:
@@ -51,14 +54,16 @@ class AuthFixture(unittest.TestCase):
     def test_pkce_bff_happy_path_logout_csrf_and_no_token_projection(self) -> None:
         mapper = PrincipalMapper(role_group_map=self.settings.role_group_map)
         bff = BFFService(self.settings, self.provider, principal_mapper=mapper.map_claims)
-        first_url = bff.begin_login(now=self.now)
-        second_url = bff.begin_login(now=self.now)
+        first_url = bff.begin_login(browser=BROWSER, now=self.now)
+        second_url = bff.begin_login(browser=BROWSER, now=self.now)
         first_query = parse_qs(urlparse(first_url).query)
         self.assertNotEqual(first_query["state"], parse_qs(urlparse(second_url).query)["state"])
         self.assertEqual(first_query["code_challenge_method"], ["S256"])
         self.assertNotIn("access_token", first_url)
         code = self.fake.authorize(first_url)
-        session = bff.complete_login(code=code, state=first_query["state"][0], now=self.now)
+        session = bff.complete_login(
+            code=code, state=first_query["state"][0], browser=BROWSER, now=self.now
+        )
         self.assertTrue(session.set_cookie.lower().find("httponly") >= 0)
         self.assertIn("secure", session.set_cookie.lower())
         self.assertIn("samesite=strict", session.set_cookie.lower())
@@ -76,18 +81,19 @@ class AuthFixture(unittest.TestCase):
         bff = BFFService(
             self.settings, self.provider, principal_mapper=PrincipalMapper().map_claims
         )
-        url = bff.begin_login(now=self.now)
+        url = bff.begin_login(browser=BROWSER, now=self.now)
         query = parse_qs(urlparse(url).query)
         code = self.fake.authorize(url)
-        bff.complete_login(code=code, state=query["state"][0], now=self.now)
+        bff.complete_login(code=code, state=query["state"][0], browser=BROWSER, now=self.now)
         with self.assertRaises(InvalidState):
-            bff.complete_login(code=code, state=query["state"][0], now=self.now)
-        expired_url = bff.begin_login(now=self.now - timedelta(minutes=11))
+            bff.complete_login(code=code, state=query["state"][0], browser=BROWSER, now=self.now)
+        expired_url = bff.begin_login(browser=BROWSER, now=self.now - timedelta(minutes=11))
         expired_query = parse_qs(urlparse(expired_url).query)
         with self.assertRaises(InvalidState):
             bff.complete_login(
                 code=self.fake.authorize(expired_url),
                 state=expired_query["state"][0],
+                browser=BROWSER,
                 now=self.now,
             )
 
@@ -97,32 +103,39 @@ class AuthFixture(unittest.TestCase):
         mapper = PrincipalMapper(role_group_map=self.settings.role_group_map)
         bff = BFFService(self.settings, self.provider, principal_mapper=mapper.map_claims)
         for _ in range(5):
-            bff.begin_login(now=self.now - timedelta(minutes=11))
+            bff.begin_login(browser=BROWSER, now=self.now - timedelta(minutes=11))
         self.assertEqual(len(bff._pending), 5)
-        bff.begin_login(now=self.now)
+        bff.begin_login(browser=BROWSER, now=self.now)
         self.assertEqual(len(bff._pending), 1)
 
         with patch.object(bff_module, "_MAX_PENDING_LOGINS", 3):
-            urls = [bff.begin_login(now=self.now) for _ in range(4)]
+            urls = [bff.begin_login(browser=BROWSER, now=self.now) for _ in range(4)]
         self.assertEqual(len(bff._pending), 3)
         evicted = parse_qs(urlparse(urls[0]).query)
         with self.assertRaises(InvalidState):
             bff.complete_login(
-                code=self.fake.authorize(urls[0]), state=evicted["state"][0], now=self.now
+                code=self.fake.authorize(urls[0]),
+                state=evicted["state"][0],
+                browser=BROWSER,
+                now=self.now,
             )
         newest = parse_qs(urlparse(urls[-1]).query)
         session = bff.complete_login(
-            code=self.fake.authorize(urls[-1]), state=newest["state"][0], now=self.now
+            code=self.fake.authorize(urls[-1]),
+            state=newest["state"][0],
+            browser=BROWSER,
+            now=self.now,
         )
         self.assertEqual(len(bff.sessions._records), 1)
 
         later = self.now + timedelta(seconds=self.settings.session_ttl_seconds + 1)
         with self.assertRaises(SessionExpired):
             bff.sessions.get(session.value, now=later)
-        url = bff.begin_login(now=self.now)
+        url = bff.begin_login(browser=BROWSER, now=self.now)
         bff.complete_login(
             code=self.fake.authorize(url),
             state=parse_qs(urlparse(url).query)["state"][0],
+            browser=BROWSER,
             now=self.now,
         )
         self.assertEqual(len(bff.sessions._records), 1)
@@ -218,10 +231,13 @@ class AuthFixture(unittest.TestCase):
         bff = BFFService(
             self.settings, self.provider, principal_mapper=PrincipalMapper().map_claims
         )
-        login_url = bff.begin_login(now=self.now)
+        login_url = bff.begin_login(browser=BROWSER, now=self.now)
         query = parse_qs(urlparse(login_url).query)
         session = bff.complete_login(
-            code=self.fake.authorize(login_url), state=query["state"][0], now=self.now
+            code=self.fake.authorize(login_url),
+            state=query["state"][0],
+            browser=BROWSER,
+            now=self.now,
         )
         app = FastAPI()
         app.include_router(build_auth_router(bff))

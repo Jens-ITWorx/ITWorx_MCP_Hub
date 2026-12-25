@@ -3,16 +3,21 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
+import sys
 import time
-from collections.abc import Mapping
+import traceback
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from packages.connector_kit import ConnectorContext
+from packages.hub_observability import sanitize_fields
 from packages.hub_runtime import read_secret_file
 
 ENVIRONMENTS = frozenset({"dev", "test", "staging", "prod"})
@@ -104,17 +109,97 @@ def request_headers(context: Any) -> Mapping[str, str]:
     return {str(key).lower(): str(value) for key, value in headers.items()}
 
 
-def run_asgi(application: Any) -> None:
+# Only the Hub's own loggers write INFO: httpx, for one, logs every request URL there.
+_OWN_LOGGERS = ("services", "packages", "scripts", "itworx_mcp_hub")
+_STANDARD_FIELDS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName"}
+
+
+class _JsonLines(logging.Formatter):
+    """One JSON object per record, with the telemetry redaction applied to its fields.
+
+    An exception is reduced to its type and location: its text can quote a request, a
+    response or a credential.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        line: dict[str, Any] = {
+            "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
+            "level": record.levelname.lower(),
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        fields = {key: value for key, value in vars(record).items() if key not in _STANDARD_FIELDS}
+        if fields:
+            line["fields"] = sanitize_fields(fields)
+        if record.exc_info and record.exc_info[0] is not None:
+            line["exception"] = {
+                "type": record.exc_info[0].__name__,
+                "at": [
+                    f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+                    for frame in traceback.extract_tb(record.exc_info[2])[-5:]
+                ],
+            }
+        return json.dumps(line, separators=(",", ":"), default=str)
+
+
+def configure_logging() -> None:
+    """Make the Hub's log lines visible: without a handler Python drops everything below WARNING.
+
+    Written to stderr, because some processes speak a protocol on stdout. Repeating the
+    call changes nothing, and a handler that is already installed stays the only one.
+    """
+    root = logging.getLogger()
+    if not root.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(_JsonLines())
+        root.addHandler(handler)
+    for name in _OWN_LOGGERS:
+        logging.getLogger(name).setLevel(logging.INFO)
+
+
+def run_asgi(application: Any, *, extra: Sequence[tuple[Any, int]] = ()) -> None:
+    """Serve ``application`` on PORT and each ``extra`` app on its own port, in one process."""
+    import asyncio
+
     import uvicorn
 
-    uvicorn.run(
-        application,
-        host="0.0.0.0",  # noqa: S104 - container network binding is intentional.
-        port=int(os.environ.get("PORT", "8080")),
-        access_log=False,
-        proxy_headers=False,
-        server_header=False,
-    )
+    configure_logging()
+
+    def config(app: Any, port: int) -> uvicorn.Config:
+        return uvicorn.Config(
+            app,
+            host="0.0.0.0",  # noqa: S104 - container network binding is intentional.
+            port=port,
+            access_log=False,
+            proxy_headers=False,
+            server_header=False,
+        )
+
+    port = int(os.environ.get("PORT", "8080"))
+    if not extra:
+        # Unchanged single-listener path of every other service.
+        uvicorn.run(
+            application,
+            host="0.0.0.0",  # noqa: S104 - container network binding is intentional.
+            port=port,
+            access_log=False,
+            proxy_headers=False,
+            server_header=False,
+        )
+        return
+    servers = [
+        uvicorn.Server(config(app, app_port)) for app, app_port in ((application, port), *extra)
+    ]
+
+    async def serve_all() -> None:
+        tasks = [asyncio.ensure_future(server.serve()) for server in servers]
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        # One listener stopping stops the process: the container restarts it whole.
+        for server in servers:
+            server.should_exit = True
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    asyncio.run(serve_all())
 
 
 def load_json_environment(name: str, expected: type[list[Any]] | type[dict[str, Any]]) -> Any:

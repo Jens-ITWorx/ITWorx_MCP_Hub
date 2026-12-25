@@ -18,7 +18,6 @@
       "project:{project}:write"
     ],
     "toolAllowPatterns": [
-      "project.status.get",
       "rombuilder.status.get",
       "rombuilder.authoring.search",
       "rombuilder.draft.plan",

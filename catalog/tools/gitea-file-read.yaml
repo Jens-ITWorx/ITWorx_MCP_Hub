@@ -98,6 +98,7 @@
         "generatedAt"
       ]
     },
+    "attribution": {"fileUri": "fileUri", "ref": "ref"},
     "limits": {
       "timeoutMs": 10000,
       "maxOutputBytes": 262144,

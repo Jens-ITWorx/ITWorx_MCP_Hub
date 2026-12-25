@@ -8,7 +8,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterable, Callable, Collection, Mapping
 from typing import Any, Protocol, cast
 from uuid import uuid4
 
@@ -18,13 +18,22 @@ import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from packages.hub_policy import Governance, PolicyDenied, RateLimitExceeded
+from packages.hub_observability import Telemetry
+from packages.hub_policy import (
+    Governance,
+    PolicyDenied,
+    RateLimitExceeded,
+    ToolAttribution,
+    WorkAttribution,
+    extract_attribution,
+)
 from packages.hub_runtime.rombuilder_activation_guard import ActivationReceiptGuardV2
 
 from .authz import AliasAuthorizer
 from .errors import (
     ACCESS_DENIED,
     AUTHENTICATION_REQUIRED,
+    AUTHENTICATION_UNAVAILABLE,
     INTERNAL_ERROR,
     OVERLOADED,
     RESOURCE_NOT_REGISTERED,
@@ -133,6 +142,35 @@ def _subject_digest(principal: PrincipalLike) -> str:
     return hashlib.sha256(f"{principal.issuer}|{principal.subject}".encode()).hexdigest()
 
 
+_METRIC_MCP_METHODS = frozenset(
+    {
+        "initialize",
+        "ping",
+        "tools/list",
+        "resources/list",
+        "resources/read",
+        "resources/templates/list",
+        "prompts/list",
+        "prompts/get",
+        "notifications/initialized",
+    }
+)
+
+
+def _call_arguments(value: dict[str, Any] | None) -> Mapping[str, Any]:
+    params = value.get("params") if isinstance(value, dict) else None
+    arguments = params.get("arguments") if isinstance(params, dict) else None
+    return arguments if isinstance(arguments, dict) else {}
+
+
+def _argument_evidence(value: dict[str, Any] | None) -> dict[str, Any]:
+    """Size and digest of the caller's arguments; their content is not kept."""
+    raw = json.dumps(
+        _call_arguments(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8", "surrogatepass")
+    return {"argument_bytes": len(raw), "arguments_digest": hashlib.sha256(raw).hexdigest()}
+
+
 def _mcp_metadata(value: dict[str, Any] | None) -> tuple[str | None, str | None]:
     if value is None:
         return None, None
@@ -159,6 +197,71 @@ def _jsonrpc_response_contract(body: bytes, request_id: Any) -> tuple[bool, bool
     if "error" in value and "result" not in value:
         return True, response_id_matches, "error"
     return True, response_id_matches, "unknown"
+
+
+_ERROR_CODE = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
+
+
+def _jsonrpc_documents(body: bytes) -> list[Any]:
+    """The JSON-RPC message(s) of a buffered response: plain JSON or SSE data events."""
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return []
+    try:
+        return [json.loads(text)]
+    except json.JSONDecodeError:
+        pass
+    documents: list[Any] = []
+    for event in re.split(r"\r?\n\r?\n", text):
+        data = "\n".join(
+            line[5:].removeprefix(" ") for line in event.splitlines() if line.startswith("data:")
+        )
+        if not data:
+            continue
+        try:
+            documents.append(json.loads(data))
+        except json.JSONDecodeError:
+            continue
+    return documents
+
+
+def _stable_code(value: object) -> str | None:
+    if isinstance(value, dict):
+        code = value.get("code")
+        if isinstance(code, str) and _ERROR_CODE.fullmatch(code):
+            return code
+        nested = value.get("error")
+        if isinstance(nested, dict):
+            return _stable_code(nested)
+    return None
+
+
+def _tool_error_code(body: bytes) -> str | None:
+    """The error a successful HTTP response carries: JSON-RPC error or result.isError."""
+    for document in _jsonrpc_documents(body):
+        if not isinstance(document, dict) or document.get("jsonrpc") != "2.0":
+            continue
+        error = document.get("error")
+        if isinstance(error, dict):
+            code = error.get("code")
+            return _stable_code(error.get("data")) or (
+                f"JSONRPC_{code}"
+                if isinstance(code, int) and not isinstance(code, bool)
+                else "JSONRPC_ERROR"
+            )
+        result = document.get("result")
+        if isinstance(result, dict) and result.get("isError") is True:
+            return _stable_code(result.get("structuredContent")) or "TOOL_ERROR"
+    return None
+
+
+def _response_tool_error_code(response: httpx.Response) -> str | None:
+    try:
+        return _tool_error_code(response.content)
+    except httpx.ResponseNotRead:
+        # Never reached for buffered upstream responses; a stream is not inspected.
+        return None
 
 
 def _rewrite_tool_list_names(content: bytes, aliases: Mapping[str, str]) -> bytes:
@@ -356,6 +459,9 @@ class DataplaneProxy:
         transport: httpx.AsyncBaseTransport | None = None,
         governance: Governance | None = None,
         tool_metadata: Mapping[str, tuple[str, str] | tuple[str, str, str]] | None = None,
+        non_idempotent_tools: Collection[str] = (),
+        tool_attribution: Mapping[str, ToolAttribution] | None = None,
+        telemetry: Telemetry | None = None,
         upstream_authorization: Callable[[], str] | None = None,
         identity_assertion: Callable[[str, str, str, str], str] | None = None,
         mcp_extension: McpExtensionRouter | None = None,
@@ -375,6 +481,9 @@ class DataplaneProxy:
             )
             for exposed_name, item in (tool_metadata or {}).items()
         }
+        self.non_idempotent_tools = frozenset(non_idempotent_tools)
+        self.tool_attribution = dict(tool_attribution or {})
+        self.telemetry = telemetry
         self.contextforge_tool_aliases = {
             _contextforge_tool_name(connector, exposed_name): exposed_name
             for exposed_name, (connector, _, _) in self.tool_metadata.items()
@@ -389,6 +498,10 @@ class DataplaneProxy:
         self._upstream_slots = asyncio.BoundedSemaphore(self.settings.max_upstream_concurrency)
         self.client = httpx.AsyncClient(
             timeout=httpx.Timeout(self.settings.timeout_seconds),
+            limits=httpx.Limits(
+                max_connections=100,
+                max_keepalive_connections=min(8, self.settings.max_upstream_concurrency),
+            ),
             transport=transport,
         )
 
@@ -407,7 +520,60 @@ class DataplaneProxy:
             self.registry.invalidate(project_slug="rombuilder")
             raise ACCESS_DENIED from None
 
+    def _work_attribution(
+        self, request_document: dict[str, Any] | None, mcp_name: str | None
+    ) -> WorkAttribution | None:
+        """Checked repository, branch, PR and commit of one tool call, or None."""
+        mapping = self.tool_attribution.get(mcp_name or "")
+        if mapping is None:
+            return None
+        return extract_attribution(mapping, _call_arguments(request_document))
+
+    def _operation_label(self, mcp_method: str | None, mcp_name: str | None) -> str:
+        """A metric label bounded by the catalog and the MCP method set."""
+        if mcp_method == "tools/call":
+            metadata = self.tool_metadata.get(mcp_name or "")
+            return metadata[2] if metadata is not None else "mcp.tools/call.unknown"
+        if mcp_method in _METRIC_MCP_METHODS:
+            return f"mcp.{mcp_method}"
+        return "mcp.other"
+
+    def _observe(self, operation: str, status: str, started: float) -> None:
+        if self.telemetry is None:
+            return
+        labels = {"operation": operation}
+        self.telemetry.metrics.inc("itworx_requests_total", labels=labels | {"status": status})
+        self.telemetry.metrics.observe(
+            "itworx_request_duration_seconds", time.perf_counter() - started, labels=labels
+        )
+
+    async def _observed_stream(
+        self, body: AsyncIterable[Any], operation: str, status: str, started: float
+    ) -> AsyncGenerator[Any]:
+        try:
+            async for chunk in body:
+                yield chunk
+        finally:
+            self._observe(operation, status, started)
+
     async def handle(
+        self, request: Request, project_slug: str, environment: str
+    ) -> StreamingResponse | JSONResponse:
+        started = time.perf_counter()
+        response = await self._handle(request, project_slug, environment)
+        if self.telemetry is None:
+            return response
+        operation = getattr(request.state, "itworx_operation", "mcp.other")
+        status = "error" if response.status_code >= 400 else "ok"
+        if isinstance(response, StreamingResponse):
+            response.body_iterator = self._observed_stream(
+                response.body_iterator, operation, status, started
+            )
+        else:
+            self._observe(operation, status, started)
+        return response
+
+    async def _handle(
         self, request: Request, project_slug: str, environment: str
     ) -> StreamingResponse | JSONResponse:
         trace_id = _trace_id(request.headers.get("x-trace-id"))
@@ -448,7 +614,11 @@ class DataplaneProxy:
                     "revoked_machine_principal",
                 }:
                     raise TOKEN_INVALID from exc
-                raise AUTHENTICATION_REQUIRED from exc
+                if isinstance(exc, ValueError):  # a header or token that cannot be read
+                    raise AUTHENTICATION_REQUIRED from exc
+                # The credential was not judged: the identity provider or the client
+                # registry did not answer. A 401 would make clients sign in again.
+                raise AUTHENTICATION_UNAVAILABLE from exc
             protocol_revision = self._protocol_revision(request)
             content_length = request.headers.get("content-length")
             if content_length and (
@@ -469,6 +639,7 @@ class DataplaneProxy:
                 request_document = candidate
                 request_id = candidate.get("id")
             mcp_method, mcp_name = _mcp_metadata(request_document)
+            request.state.itworx_operation = self._operation_label(mcp_method, mcp_name)
             if self.governance is not None:
                 connector = "dataplane-router"
                 risk_class = "R1"
@@ -486,11 +657,18 @@ class DataplaneProxy:
                     and binding.subject == principal.subject
                     for binding in record.bindings
                 )
+                attribution = (
+                    self._work_attribution(request_document, mcp_name)
+                    if mcp_method == "tools/call"
+                    else None
+                )
                 governance_context = self.governance.context(
+                    attribution=attribution,
                     workspace=str(record.workspace_id or "unknown"),
                     project=record.project_slug,
                     environment=record.environment,
                     principal=principal.subject,
+                    principal_issuer=principal.issuer,
                     client_id=principal.client_id,
                     binding_present=binding_present,
                     client_enabled=binding_present and record.enabled,
@@ -502,6 +680,7 @@ class DataplaneProxy:
                         "mcpMethod": mcp_method,
                         "mcpName": mcp_name,
                     },
+                    **(_argument_evidence(request_document) if mcp_method == "tools/call" else {}),
                     resource_type="tool" if mcp_method == "tools/call" else "mcp-request",
                     environment_classification=(
                         "production" if record.environment == "prod" else "development"
@@ -774,6 +953,9 @@ class DataplaneProxy:
             return True
         if mcp_method != "tools/call" or mcp_name is None:
             return False
+        # A read-class tool can still start something, such as an analysis job.
+        if mcp_name in self.non_idempotent_tools:
+            return False
         metadata = self.tool_metadata.get(mcp_name)
         return metadata is not None and metadata[1] == "R1"
 
@@ -931,23 +1113,21 @@ class DataplaneProxy:
                     and governance_trace is not None
                     and governance_started is not None
                 ):
+                    # HTTP 200 can still carry a failed call: a JSON-RPC error or a tool
+                    # result with isError. Those count as errors with their stable code.
+                    error_code = stream_error or (
+                        f"UPSTREAM_{response.status_code}"
+                        if response.status_code >= 400
+                        else _response_tool_error_code(response)
+                    )
                     await anyio.to_thread.run_sync(
                         functools.partial(
                             governance.finish,
                             governance_context,
                             governance_trace,
                             governance_started,
-                            outcome=(
-                                "error"
-                                if stream_error is not None or response.status_code >= 400
-                                else "success"
-                            ),
-                            error_code=stream_error
-                            or (
-                                f"UPSTREAM_{response.status_code}"
-                                if response.status_code >= 400
-                                else None
-                            ),
+                            outcome="error" if error_code is not None else "success",
+                            error_code=error_code,
                         )
                     )
                 duration_ms = min(120_000, int((time.monotonic() - started) * 1000))

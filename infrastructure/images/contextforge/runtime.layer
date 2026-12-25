@@ -1,0 +1,8 @@
+# Applied to the compatibility layer and built offline from the pinned base.
+COPY --chmod=0555 hub-runtime/run-single.sh /app/run-gunicorn.sh
+COPY --chmod=0444 hub-runtime/one_worker.py /app/one_worker.py
+RUN --mount=type=bind,source=hub-runtime,target=/tmp/hub-runtime,readonly \
+    /app/.venv/bin/python -B /tmp/hub-runtime/contextforge_install_runtime.py
+ENV HTTP_SERVER=gunicorn GUNICORN_WORKERS=1 GUNICORN_PRELOAD_APP=false \
+    HUB_HEALTH_LIBPQ=1 MALLOC_ARENA_MAX=2
+LABEL io.itworx.contextforge.runtime="single-libpq-lazy-inventory-v1"

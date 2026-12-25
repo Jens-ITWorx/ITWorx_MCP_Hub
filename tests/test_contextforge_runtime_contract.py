@@ -175,7 +175,7 @@ def test_query_database_revisions_is_read_only(monkeypatch: pytest.MonkeyPatch) 
         def dispose(self):
             calls.append("dispose")
 
-    monkeypatch.setattr(module, "create_engine", lambda *_args, **_kwargs: Engine())
+    monkeypatch.setattr("sqlalchemy.create_engine", lambda *_args, **_kwargs: Engine())
     assert module.query_database_revisions("postgresql://redacted") == ["12d4a0c7789c"]
     assert calls[0].strip().upper() == "SELECT VERSION_NUM FROM ALEMBIC_VERSION"
     blocked_tokens = ("UPDATE", "INSERT", "DELETE", "ALTER", "DROP")
@@ -221,7 +221,9 @@ def test_health_mode_skips_image_proofs_but_keeps_runtime_drift_checks(
 def test_startup_mode_still_runs_every_image_proof(monkeypatch: pytest.MonkeyPatch) -> None:
     module = _load_module()
     calls: list[str] = []
-    monkeypatch.setattr(module, "installed_mcp_version", lambda: calls.append("mcp-version") or "1.30.0")
+    monkeypatch.setattr(
+        module, "installed_mcp_version", lambda: calls.append("mcp-version") or "1.30.0"
+    )
     monkeypatch.setattr(
         module,
         "load_mcp_symbol",
@@ -256,3 +258,51 @@ def test_main_selects_image_proofs_by_mode(
     monkeypatch.setattr(module.sys, "argv", ["contextforge_runtime_contract.py", flag])
     assert module.main() == 0
     assert seen == [expected]
+
+
+def test_periodic_database_probe_is_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+
+    module = _load_module()
+    driver = MagicMock()
+    connection = driver.connect.return_value.__enter__.return_value
+    rows = connection.execute.return_value.fetchall
+    rows.return_value = [("12d4a0c7789c",)]
+    monkeypatch.setitem(__import__("sys").modules, "psycopg", driver)
+    monkeypatch.setattr(module, "_password", lambda: "fixture")
+    module.verify_runtime(_contract(), _environment(), image_proofs=False)
+    connection.execute.assert_called_once_with("SELECT version_num FROM alembic_version")
+    assert "default_transaction_read_only=on" in driver.connect.call_args.kwargs["options"]
+    rows.return_value = [("other",)]
+    with pytest.raises(module.RuntimeContractError, match="database-revision"):
+        module.verify_runtime(_contract(), _environment(), image_proofs=False)
+
+
+def test_native_probe_releases_results_and_rejects_drift(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ctypes
+    from unittest.mock import MagicMock
+
+    module = _load_module()
+    driver = MagicMock()
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: driver)
+    monkeypatch.setattr(module, "_password", lambda: "fixture")
+    monkeypatch.setenv("HUB_HEALTH_LIBPQ", "1")
+    driver.PQstatus.return_value = 0
+    driver.PQresultStatus.return_value = 2
+    driver.PQntuples.return_value = 1
+    driver.PQgetvalue.return_value = b"12d4a0c7789c"
+    module.verify_runtime(_contract(), _environment(), image_proofs=False)
+    args = driver.PQconnectdbParams.call_args.args
+    assert (
+        b"default_transaction_read_only=on" in dict(zip(args[0], args[1], strict=True))[b"options"]
+    )
+    driver.PQexec.assert_called_once_with(
+        driver.PQconnectdbParams.return_value, b"SELECT version_num FROM alembic_version"
+    )
+    driver.PQgetvalue.return_value = b"other"
+    with pytest.raises(module.RuntimeContractError, match="database-revision"):
+        module.verify_runtime(_contract(), _environment(), image_proofs=False)
+    driver.PQresultStatus.return_value = 7
+    with pytest.raises(module.RuntimeContractError, match="database-revision"):
+        module.verify_runtime(_contract(), _environment(), image_proofs=False)
+    assert driver.PQclear.call_count == driver.PQfinish.call_count == 3

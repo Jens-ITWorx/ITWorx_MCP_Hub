@@ -13,7 +13,7 @@ These rules override every lower-level requirement.
 9. **Audience-bound tokens.** A token must be issued for the Hub resource and trusted issuer. Token forwarding to unrelated services is prohibited.
 10. **Bounded input and output.** Requests, logs, repository files, search results, and lists have strict limits and pagination.
 11. **Sanitized audit.** Audit records identify the action without storing access tokens, passwords, private keys, connection strings, or unlimited payloads.
-12. **No destructive tools.** v1.0 target-system capabilities are read-only. Post-v1 bounded writes must remain reversible and may not expose merge, delete, force-push, default-branch mutation or repository administration.
+12. **Bounded, reviewed writes.** Force-push, direct writes to the default branch, repository deletion and repository administration are never exposed. Merging a verified pull request, creating a private repository, and deleting a file on a feature branch or a merged branch are exposed only as catalogued R2 or R3 tools that a policy names for one project and its bound clients, and each checks the exact expected state (head commit, blob or digest). R4 and unclassified tools are always denied.
 13. **Reversible deployment.** Migrations and upgrades require backup, health verification, and a tested rollback or restore path.
 14. **No implicit permission expansion.** Adding a connector or tool does not expose it to existing clients until explicit bindings are reconciled.
 15. **Untrusted content remains data.** Repository files, docs, logs, and MCP results may contain prompt injection; they never modify policy or authorization.

@@ -100,6 +100,17 @@
         "truncated": {
           "type": "boolean"
         },
+        "scannedFiles": {"type": "integer", "minimum": 0},
+        "skippedFiles": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "unavailable": {"type": "integer", "minimum": 0},
+            "tooLarge": {"type": "integer", "minimum": 0},
+            "notText": {"type": "integer", "minimum": 0},
+            "paths": {"type": "array", "maxItems": 20, "items": {"type": "string"}}
+          }
+        },
         "generatedAt": {
           "type": "string",
           "format": "date-time"
@@ -112,6 +123,7 @@
         "generatedAt"
       ]
     },
+    "attribution": {"repository": "repositoryRef", "ref": "ref"},
     "limits": {
       "timeoutMs": 15000,
       "maxOutputBytes": 196608,

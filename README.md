@@ -86,7 +86,7 @@ python scripts/verify.py
 
 `scripts/verify.py` is the single quality gate. It validates the catalog, schemas and source manifest, then runs formatting, linting, type checks, import-boundary checks, the Python test suite and the frontend typecheck, lint, tests and build. Browser and integration tests that need external services are skipped unless those services are configured.
 
-After a change to tracked files, refresh the source manifest with `python scripts/create_manifest.py` and commit it with the change.
+The source manifest (`PACK_MANIFEST.json`) is not committed: `scripts/export_release.py` generates it for the exported commit and verifies the archive against it.
 
 ## Deployment
 

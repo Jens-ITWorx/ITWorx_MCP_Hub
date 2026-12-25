@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from services.runtime import web, worker
+from services.runtime import reconcile_cycle, web, worker
 
 
 class _Monitor:
@@ -22,12 +23,12 @@ def test_worker_readiness_reconciles_and_reads_back_public_surface(
     calls: list[str] = []
     monkeypatch.setenv("HUB_OIDC_ISSUER", "https://issuer.example.test/")
     monkeypatch.setattr(
-        worker,
+        reconcile_cycle,
         "reconcile_runtime_state",
         lambda client, sessions, catalog_root, issuer: calls.append("runtime"),
     )
     monkeypatch.setattr(
-        worker,
+        reconcile_cycle,
         "reconcile_gitea_public_surface",
         lambda client, catalog_root: calls.append("surface") or {"status": "pass"},
     )
@@ -41,9 +42,9 @@ def test_worker_readiness_fails_closed_when_public_surface_does_not_pass(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("HUB_OIDC_ISSUER", "https://issuer.example.test/")
-    monkeypatch.setattr(worker, "reconcile_runtime_state", lambda *args: None)
+    monkeypatch.setattr(reconcile_cycle, "reconcile_runtime_state", lambda *args: None)
     monkeypatch.setattr(
-        worker,
+        reconcile_cycle,
         "reconcile_gitea_public_surface",
         lambda *args: {"status": "degraded"},
     )
@@ -80,7 +81,7 @@ class _UpstreamResponse:
 class _UpstreamClient:
     statuses: dict[str, int] = {}
 
-    def __init__(self, *, base_url: str, timeout: int) -> None:
+    def __init__(self, *, base_url: str, timeout: int, limits: httpx.Limits) -> None:
         self.base_url = base_url
 
     async def get(self, path: str) -> _UpstreamResponse:

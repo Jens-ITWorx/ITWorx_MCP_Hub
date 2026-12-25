@@ -2208,6 +2208,67 @@ class GiteaConnectorTests(unittest.TestCase):
         finally:
             connector_instance.client.close()
 
+    def test_client_writes_cannot_touch_ci_workflow_directories(self) -> None:
+        # A client that could write its own workflow would choose what the
+        # managed validation runs, and so turn a "validated" merge or a
+        # workspace run into arbitrary code on the runner.
+        connector_instance, fixture = connector()
+        branch = "chatgpt/ci-change"
+        protected_paths = (
+            ".gitea/workflows/managed-validation.yml",
+            ".github/workflows/quality.yml",
+            ".forgejo/workflows/build.yml",
+            ".GITEA/workflows/managed-validation.yml",
+            ".gitea/actions/setup/action.yml",
+        )
+        try:
+            for path in protected_paths:
+                with self.subTest(path=path):
+                    attempts = (
+                        lambda path=path: connector_instance.file_create(
+                            context(), "hub-repository", path, branch, "on: push", "ci"
+                        ),
+                        lambda path=path: connector_instance.file_update(
+                            context(), "hub-repository", path, branch, "on: push", "ci", "d" * 40
+                        ),
+                        lambda path=path: connector_instance.file_delete(
+                            context(), "hub-repository", path, branch, "ci", "d" * 40
+                        ),
+                        lambda path=path: connector_instance.changeset_preview(
+                            context(),
+                            "hub-repository",
+                            branch,
+                            [{"kind": "create", "path": path, "content": "on: push"}],
+                        ),
+                        lambda path=path: connector_instance.changeset_apply(
+                            context(),
+                            "hub-repository",
+                            branch,
+                            "ci",
+                            [{"kind": "create", "path": path, "content": "on: push"}],
+                        ),
+                        lambda path=path: connector_instance.changeset_preview(
+                            context(),
+                            "hub-repository",
+                            branch,
+                            [
+                                {
+                                    "kind": "move",
+                                    "path": "README.md",
+                                    "destinationPath": path,
+                                    "expectedSha": "d" * 40,
+                                }
+                            ],
+                        ),
+                    )
+                    for attempt in attempts:
+                        with self.assertRaises(GiteaError) as raised:
+                            attempt()
+                        self.assertEqual(raised.exception.code, "GITEA_PATH_PROTECTED")
+            self.assertEqual([method for method in fixture.recorded_methods if method != "GET"], [])
+        finally:
+            connector_instance.client.close()
+
     def test_extended_read_and_review_surface_is_bounded(self) -> None:
         connector_instance, fixture = connector()
         try:

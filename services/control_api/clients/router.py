@@ -81,7 +81,7 @@ def build_client_router(
     ) -> ClientOnboardingResponse:
         authorize(principal, "client.create")
         try:
-            client, bootstrap, config = service.create(**payload.model_dump())
+            client, bootstrap, config = service.create(**payload.model_dump(), actor=principal)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return ClientOnboardingResponse(
@@ -147,7 +147,7 @@ def build_client_router(
     def bootstrap(client_id: UUID, principal: Any = authenticated) -> BootstrapHandle:
         authorize(principal, "client.bootstrap")
         try:
-            return service.bootstrap(client_id)
+            return service.bootstrap(client_id, principal)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="client not found") from exc
         except PermissionError as exc:

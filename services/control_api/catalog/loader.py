@@ -40,15 +40,29 @@ SENSITIVE_KEY = re.compile(
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
-@lru_cache(maxsize=4096)
+_HTTP_URL = TypeAdapter(AnyHttpUrl)
+
+
+@lru_cache(maxsize=512)
 def _parsed(text: str) -> Any:
     return yaml.load(text, Loader=_YAML_LOADER)  # noqa: S506 - only SafeLoader or CSafeLoader
 
 
 def load_document(path: Path) -> Any:
-    """Return a private copy of the parsed file; each distinct content is parsed once."""
+    """Keep normal manifests hot without retaining oversized inputs or sharing mutations."""
 
-    return copy.deepcopy(_parsed(path.read_text(encoding="utf-8")))
+    text = path.read_text(encoding="utf-8")
+    if len(text) > 16_384:
+        return yaml.load(text, Loader=_YAML_LOADER)  # noqa: S506 - safe loaders only
+    return copy.deepcopy(_parsed(text))
+
+
+class _SchemaStore(dict[str, Any]):
+    """Resolve references by ID and entry points by filename within the same load."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.by_name: dict[str, dict[str, Any]] = {}
 
 
 class _Envelope(BaseModel):
@@ -81,9 +95,7 @@ class CatalogLoader:
     ) -> None:
         self.root = catalog_root.resolve()
         self.schema_root = (schema_root or self.root.parent / "contracts" / "schemas").resolve()
-        self.public_base_url = str(TypeAdapter(AnyHttpUrl).validate_python(public_base_url)).rstrip(
-            "/"
-        )
+        self.public_base_url = str(_HTTP_URL.validate_python(public_base_url)).rstrip("/")
 
     def _issue(self, code: str, message: str, path: Path, pointer: str = "/") -> CatalogIssue:
         return CatalogIssue(
@@ -92,58 +104,48 @@ class CatalogLoader:
             source=CatalogSource(file=path.relative_to(self.root).as_posix(), pointer=pointer),
         )
 
-    def _secret_issues(
-        self, value: Any, path: Path, pointer_parts: list[Any], key: str | None = None
-    ) -> list[CatalogIssue]:
-        issues: list[CatalogIssue] = []
-        pointer = _pointer(pointer_parts)
+    def _safe_payload(
+        self,
+        value: Any,
+        path: Path,
+        issues: list[CatalogIssue],
+        parts: list[Any],
+        key: str | None = None,
+    ) -> Any:
+        """Collect issues and sanitize in one walk, formatting paths only on failure."""
         if isinstance(value, dict):
-            for child_key, child_value in value.items():
-                issues.extend(
-                    self._secret_issues(
-                        child_value, path, [*pointer_parts, child_key], str(child_key)
-                    )
-                )
-        elif isinstance(value, list):
-            for index, child_value in enumerate(value):
-                issues.extend(self._secret_issues(child_value, path, [*pointer_parts, index], key))
-        elif isinstance(value, str):
+            return {
+                str(k): self._safe_payload(v, path, issues, [*parts, k], str(k))
+                for k, v in value.items()
+            }
+        if isinstance(value, list):
+            return [
+                self._safe_payload(v, path, issues, [*parts, i], key) for i, v in enumerate(value)
+            ]
+        if isinstance(value, str):
             parsed = urlsplit(value)
-            if parsed.username is not None or parsed.password is not None:
-                issues.append(
-                    self._issue(
-                        "secret_value", "catalog URLs must not contain userinfo", path, pointer
-                    )
-                )
-            if (
-                key
-                and SENSITIVE_KEY.search(key)
-                and value
-                and not ALLOWED_REFERENCE.fullmatch(value)
-            ):
+            userinfo = parsed.username is not None or parsed.password is not None
+            if userinfo:
                 issues.append(
                     self._issue(
                         "secret_value",
-                        "secret-bearing fields must contain a reference URI, not a value",
+                        "catalog URLs must not contain userinfo",
                         path,
-                        pointer,
+                        _pointer(parts),
                     )
                 )
-        return issues
-
-    def _safe_payload(self, value: Any, key: str | None = None) -> Any:
-        if isinstance(value, dict):
-            return {
-                str(child_key): self._safe_payload(child_value, str(child_key))
-                for child_key, child_value in value.items()
-            }
-        if isinstance(value, list):
-            return [self._safe_payload(child_value, key) for child_value in value]
-        if isinstance(value, str):
             if key and SENSITIVE_KEY.search(key) and not ALLOWED_REFERENCE.fullmatch(value):
+                if value:
+                    issues.append(
+                        self._issue(
+                            "secret_value",
+                            "secret-bearing fields must contain a reference URI, not a value",
+                            path,
+                            _pointer(parts),
+                        )
+                    )
                 return "<redacted>"
-            parsed = urlsplit(value)
-            if parsed.username is not None or parsed.password is not None:
+            if userinfo:
                 return "<redacted-url>"
         return value
 
@@ -153,9 +155,10 @@ class CatalogLoader:
         )
 
     def _schema_store(self) -> dict[str, Any]:
-        store: dict[str, Any] = {}
+        store = _SchemaStore()
         for schema_path in self.schema_root.glob("*.schema.json"):
             schema = cast(dict[str, Any], json.loads(schema_path.read_text(encoding="utf-8")))
+            store.by_name[schema_path.name] = schema
             schema_id = schema.get("$id")
             if isinstance(schema_id, str):
                 store[schema_id] = schema
@@ -209,12 +212,15 @@ class CatalogLoader:
                     self._issue("document_type", "catalog document must be an object", path)
                 )
                 continue
-            issues.extend(self._secret_issues(raw, path, []))
+            payload = self._safe_payload(raw, path, issues, [])
             validator = validators.get(schema_name)
             if validator is None:
-                schema = self._schema(schema_name)
                 if schema_store is None:
                     schema_store = self._schema_store()
+                if isinstance(schema_store, _SchemaStore) and schema_name in schema_store.by_name:
+                    schema = schema_store.by_name[schema_name]
+                else:
+                    schema = self._schema(schema_name)
                 resolver = RefResolver.from_schema(schema, store=schema_store)
                 validator = Draft202012Validator(schema, resolver=resolver)
                 validators[schema_name] = validator
@@ -253,7 +259,7 @@ class CatalogLoader:
                         kind=envelope.kind,
                         name=name,
                         slug=slug,
-                        payload=self._safe_payload(raw),
+                        payload=payload,
                         source=CatalogSource(file=relative.as_posix()),
                     )
                 )

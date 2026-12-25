@@ -81,6 +81,17 @@ class RuntimeSupervisor:
 SUPERVISOR = RuntimeSupervisor()
 
 
+def _failed_result_code(result: Any) -> str | None:
+    """The stable code of a tool result that reports a connector failure."""
+    if isinstance(result, dict):
+        failed, content = result.get("isError"), result.get("structuredContent")
+    else:
+        failed = getattr(result, "is_error", False)
+        content = getattr(result, "structured_content", None)
+    code = content.get("code") if isinstance(content, dict) else None
+    return code if failed is True and isinstance(code, str) else None
+
+
 class SupervisorMiddleware:
     """Keep per-operation errors observable while preserving the next request."""
 
@@ -95,7 +106,11 @@ class SupervisorMiddleware:
         except Exception as exc:
             SUPERVISOR.failed(type(exc).__name__, fatal=True)
             raise
-        SUPERVISOR.completed()
+        failure = _failed_result_code(result)
+        if failure is None:
+            SUPERVISOR.completed()
+        else:
+            SUPERVISOR.failed(failure, fatal=False)
         return result
 
 

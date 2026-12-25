@@ -11,7 +11,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from services.control_api.catalog.loader import CatalogLoader
+from services.control_api.catalog.loader import CatalogLoader, load_document
 from services.control_api.catalog.reconciler import CatalogReconciler
 from services.control_api.catalog.router import build_catalog_router
 from services.control_api.catalog.store import MemoryReconcileRunStore
@@ -31,9 +31,21 @@ def adapter_for(fake: FakeContextForge) -> ContextForgeClient:
 
 
 class CatalogLoaderTests(unittest.TestCase):
+    def test_nested_redaction_keeps_both_findings_and_original_input(self) -> None:
+        loader = CatalogLoader(ROOT / "catalog")
+        issues: list[Any] = []
+        raw = {"token": ["https://example@invalid.test", "", "config://example"]}
+        result = loader._safe_payload(raw, loader.root / "sample.yaml", issues, [])
+        self.assertEqual(result["token"], ["<redacted>", "<redacted>", "config://example"])
+        self.assertEqual(len(issues), 2)
+        self.assertEqual(raw["token"][1], "")
+
     def test_schema_store_loads_once_per_catalog_load_without_changing_validation(self) -> None:
         class CountingCatalogLoader(CatalogLoader):
             store_loads = 0
+
+            def _schema(self, schema_name: str) -> dict[str, Any]:
+                raise AssertionError(f"duplicate schema read: {schema_name}")
 
             def _schema_store(self) -> dict[str, Any]:
                 self.store_loads += 1
@@ -42,7 +54,11 @@ class CatalogLoaderTests(unittest.TestCase):
         loader = CountingCatalogLoader(ROOT / "catalog")
         report = loader.load()
         self.assertTrue(report.valid, report.issues)
-        self.assertEqual(len(report.documents), 305)
+        self.assertEqual(len(report.documents), 277)
+        for doc in report.documents:
+            if doc.source.file.startswith(("tools/", "projects/")):
+                original = load_document(ROOT / "catalog" / doc.source.file)
+                self.assertEqual(doc.payload, original, doc.source.file)
         self.assertEqual(report.issues, ())
         self.assertEqual(loader.store_loads, 1)
 
@@ -87,23 +103,9 @@ class CatalogLoaderTests(unittest.TestCase):
     def test_committed_catalog_validates_without_network_or_secret_values(self) -> None:
         report = CatalogLoader(ROOT / "catalog").load()
         self.assertTrue(report.valid, report.issues)
-        self.assertEqual(len(report.documents), 305)
+        self.assertEqual(len(report.documents), 277)
         self.assertEqual(len(report.issues), 0)
         self.assertIsNotNone(report.desired_hash)
-
-    def test_openchamber_catalog_stops_at_external_codex_review(self) -> None:
-        project = json.loads(
-            (ROOT / "catalog/projects/openchamber-agent.yaml").read_text(encoding="utf-8")
-        )
-        allowed = project["spec"]["virtualServers"][0]["toolAllowPatterns"]
-        manifests = {
-            json.loads(path.read_text(encoding="utf-8"))["spec"]["canonicalName"]
-            for path in (ROOT / "catalog/tools").glob("*.yaml")
-        }
-
-        self.assertNotIn("opencode.delivery.control.merge", allowed)
-        self.assertNotIn("opencode.delivery.control.merge", manifests)
-        self.assertIn("opencode.delivery.control.result", allowed)
 
     def test_stitch_controlled_writes_are_exact_and_policy_bound(self) -> None:
         policy = json.loads(
@@ -127,6 +129,41 @@ class CatalogLoaderTests(unittest.TestCase):
         self.assertTrue(policy["spec"]["conditions"]["requireEnabledClient"])
         self.assertTrue(policy["spec"]["conditions"]["requireBinding"])
 
+    def test_devrunbook_controlled_writes_are_exact_and_policy_bound(self) -> None:
+        policy = json.loads(
+            (ROOT / "catalog/policies/044-devrunbook-governed-run-records.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        match = policy["spec"]["match"]
+        writes = {
+            "devrunbook.guidance.feedback.record",
+            "devrunbook.project.standards.propose",
+            "devrunbook.workspace.standards.propose",
+        }
+        self.assertEqual(match["project"], "devrunbook")
+        self.assertEqual(match["environmentClassifications"], ["production"])
+        self.assertEqual(match["connectors"], ["devrunbook"])
+        self.assertEqual(match["riskClasses"], ["R2"])
+        self.assertEqual(set(match["toolPatterns"]), writes)
+        self.assertTrue(policy["spec"]["conditions"]["requireEnabledClient"])
+        self.assertTrue(policy["spec"]["conditions"]["requireBinding"])
+        manifests = {}
+        for path in (ROOT / "catalog/tools").glob("devrunbook-*.yaml"):
+            spec = json.loads(path.read_text(encoding="utf-8"))["spec"]
+            manifests[spec["canonicalName"]] = spec
+        self.assertEqual(len(manifests), 10)
+        for name, spec in manifests.items():
+            write = name in writes
+            self.assertEqual(spec["riskClass"], "R2" if write else "R1", name)
+            self.assertEqual(spec["readOnly"], not write, name)
+            self.assertNotIn("exposedNames", spec, name)
+        project = json.loads(
+            (ROOT / "catalog/projects/devrunbook.yaml").read_text(encoding="utf-8")
+        )["spec"]
+        self.assertIn("devrunbook-operator", project["capabilityPacks"])
+        self.assertIn("devrunbook.*", project["virtualServers"][0]["toolAllowPatterns"])
+
     def test_rombuilder_profile_is_exact_default_deny_and_schema_synced(self) -> None:
         from connectors.rombuilder.server import ROMBUILDER_TOOLS
 
@@ -143,7 +180,7 @@ class CatalogLoaderTests(unittest.TestCase):
         self.assertTrue(all(not any(char in name for char in "*?[") for name in allowed))
         self.assertEqual(
             set(allowed),
-            {"project.status.get", *manifests},
+            set(manifests),
         )
         runtime = {tool.canonical_name: tool for tool in ROMBUILDER_TOOLS}
         self.assertEqual(set(runtime), set(manifests))

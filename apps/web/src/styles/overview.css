@@ -1,0 +1,140 @@
+/* ==========================================================================
+   Overview: the governed request path, its tally and lenses, the action
+   inbox, estate readouts and projects. All numbers on this page come from
+   one derivation (src/signals.ts).
+   ========================================================================== */
+.dashboard { display: grid; gap: 22px; container: overview / inline-size; }
+.dashboard, .dashboard > *, .overview-grid > * { min-width: 0; }
+#attention-heading, #projects-heading { scroll-margin-top: calc(var(--strip-height) + 20px); }
+
+/* 01 / Request path ------------------------------------------------------ */
+.overview-path { display: grid; gap: 16px; min-width: 0; }
+.path-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; }
+.path-title { min-width: 0; }
+.path-title h2 { font-size: clamp(24px, 2.3vw, 32px); font-weight: 340; line-height: 1.12; letter-spacing: -.025em; }
+.path-sub { max-width: 70ch; margin: 8px 0 0; color: var(--ink-dim); font-size: 13.5px; overflow-wrap: anywhere; }
+.path-actions { display: grid; justify-items: end; gap: 10px; flex-shrink: 0; }
+:root[data-posture="alarm"] .path-header { --incident: var(--status-danger); }
+:root[data-posture="attention"] .path-header { --incident: var(--status-warning); }
+:root[data-posture="stale"] .path-header { --incident: var(--ink-dim); }
+:root:is([data-posture="alarm"], [data-posture="attention"], [data-posture="stale"]) .path-title {
+  border-inline-start: 3px solid var(--incident);
+  padding-inline-start: 14px;
+}
+:root:is([data-posture="alarm"], [data-posture="attention"]) .path-sub { color: var(--incident); font-weight: 500; }
+.path-freshness { grid-column: 1 / -1; display: flex; gap: 12px; margin: 0; }
+
+.lens-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.lens { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--ink-dim); background: transparent; font-size: 12px; cursor: pointer; transition: color var(--motion-fast) ease, border-color var(--motion-fast) ease, background-color var(--motion-fast) ease; }
+.lens > span { color: var(--ink-faint); font: 12px var(--font-sans); font-variant-numeric: tabular-nums; }
+.lens:hover, .lens:focus-visible { color: var(--paper-bright); border-color: var(--line-strong); }
+.lens-active { color: var(--paper-bright); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.lens-active > span { color: var(--accent-bright); }
+
+/* 02 / Action inbox and 03 / Estate --------------------------------------- */
+.overview-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.exception-list { display: grid; }
+.exception-item { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 12px 10px 12px 12px; border-bottom: 1px solid var(--line-soft); color: inherit; text-decoration: none; transition: background-color var(--motion-fast) ease; }
+.exception-item:last-child { border-bottom: 0; }
+.exception-item:hover, .exception-item:focus-visible { background: color-mix(in srgb, var(--surface-2) 70%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
+.exception-item > div { min-width: 0; overflow-wrap: anywhere; }
+.exception-item strong { display: block; color: var(--paper); font-size: 13.5px; font-weight: 450; }
+.exception-item small { display: block; margin-top: 2px; color: var(--ink-faint); font-size: 12px; line-height: 1.45; }
+.exception-mark { width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; border: 1px dashed var(--status-unknown); }
+.exception-unavailable .exception-mark { border: 0; border-radius: 1px; background: var(--status-danger); transform: rotate(45deg); }
+.exception-degraded .exception-mark { border: 1.5px solid var(--status-warning); }
+.exception-healthy .exception-mark { border: 0; background: var(--signal); }
+.exception-more { display: grid; max-height: 0; overflow: hidden; opacity: 0; transition: max-height var(--motion-base) var(--ease), opacity var(--motion-base) ease; }
+.exception-item:hover .exception-more, .exception-item:focus-visible .exception-more { max-height: 120px; opacity: 1; }
+.exception-more .signal-time { font: 12px var(--font-sans); font-variant-numeric: tabular-nums; }
+.exception-action { display: inline-flex; align-items: center; gap: 10px; }
+.exception-action > .icon { color: var(--ink-faint); transition: transform var(--motion-fast) ease, color var(--motion-fast) ease; }
+.exception-item:hover .exception-action > .icon, .exception-item:focus-visible .exception-action > .icon { color: var(--accent); transform: translateX(3px); }
+@container overview (max-width: 860px) {
+  .overview-grid { grid-template-columns: 1fr; }
+}
+@container overview (max-width: 720px) {
+  .path-header { flex-direction: column; align-items: stretch; gap: 12px; }
+  .path-actions { justify-items: start; grid-template-columns: auto auto; justify-content: start; }
+}
+@media (max-width: 640px) {
+  .path-title h2 { font-size: 24px; font-weight: 420; }
+  .path-actions { grid-template-columns: 1fr; width: 100%; }
+  .path-actions .button { width: 100%; min-height: 44px; }
+  .path-freshness { flex-wrap: wrap; }
+  .lens { min-height: 40px; }
+  .dashboard, .overview-path { gap: 12px; }
+  .exception-item { grid-template-columns: auto minmax(0, 1fr); }
+  .exception-action { display: none; }
+  .exception-more { max-height: none; opacity: 1; }
+}
+.exception-item { align-items: center; }
+.exception-mark { margin-top: 0; }
+
+/* Audit fixes ------------------------------------------------------------ */
+.lens:disabled { opacity: .45; cursor: default; }
+.lens:disabled:hover { color: var(--ink-dim); border-color: var(--line); }
+.panel.resource-page:has(.account-facts) .session-access-details { margin-inline: 0; }
+
+/* Lenses carry the tally's numbers; state lenses wear the state's shape. */
+.lens-mark { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; }
+.lens-mark-healthy { background: var(--signal); }
+.lens-mark-degraded { border: 1.5px solid var(--status-warning); }
+.lens-mark-unavailable { border-radius: 1px; background: var(--status-danger); transform: rotate(45deg); }
+.lens-mark-unknown { border: 1px dashed var(--ink-faint); }
+.inbox-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; padding: 10px 12px; border: 1px dashed var(--line); color: var(--ink-dim); font-size: 12.5px; }
+.inbox-note a { color: var(--accent-bright); }
+
+/* ---- Overview skeleton: the final layout, without data ---- */
+.overview-skeleton { display: grid; gap: 18px; }
+.overview-skeleton i { display: block; border-radius: 2px; background: linear-gradient(90deg, var(--surface-1), var(--surface-2), var(--surface-1)); background-size: 200% 100%; }
+[data-motion="on"] .overview-skeleton i, [data-motion="on"] .skeleton-panel { animation: skeleton-shimmer 1.8s linear infinite; }
+@keyframes skeleton-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.skeleton-header { display: grid; gap: 10px; }
+.skeleton-line { height: 10px; }
+.skeleton-short { width: 90px; }
+.skeleton-title { width: 280px; height: 22px; }
+.skeleton-mid { width: 200px; }
+.skeleton-bar { height: 6px; }
+.skeleton-lenses { display: flex; gap: 8px; }
+.skeleton-lenses i { width: 96px; height: 30px; }
+.skeleton-frame { display: grid; gap: 16px; padding: 18px; border: 1px solid var(--line); }
+.skeleton-routes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.skeleton-routes i { height: 34px; }
+.skeleton-panel { min-height: 220px; background: linear-gradient(90deg, var(--surface-1), var(--surface-2), var(--surface-1)); background-size: 200% 100%; }
+
+/* ---- Change notice ---- */
+.change-notice-region { position: fixed; max-width: min(460px, calc(100vw - 40px)); overflow-wrap: anywhere; z-index: 60; right: 20px; bottom: 20px; pointer-events: none; }
+.change-notice { display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 14px; border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--surface-2) 94%, transparent); color: var(--paper); font-size: 12.5px; box-shadow: 0 12px 32px rgb(0 0 0 / .35); }
+.change-notice i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--signal); }
+.change-notice-changed i { background: var(--accent); }
+[data-motion="on"] .change-notice { animation: notice-in .32s var(--ease) both; }
+@keyframes notice-in { from { opacity: 0; transform: translateY(8px); } }
+
+/* ---- Shortcut overview ---- */
+.shortcut-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 22px; }
+.shortcut-grid dl { display: grid; gap: 8px; margin: 10px 0 0; }
+.shortcut-grid dl > div { display: grid; grid-template-columns: 92px 1fr; align-items: baseline; gap: 10px; }
+.shortcut-grid dt { white-space: nowrap; }
+.shortcut-grid dd { margin: 0; color: var(--ink-dim); font-size: 13px; }
+.shortcut-grid kbd { display: inline-block; min-width: 20px; padding: 1px 6px; border: 1px solid var(--line-strong); border-bottom-width: 2px; font: 11px var(--font-mono); text-align: center; color: var(--paper); }
+
+/* ---- Counts roll in when they change ---- */
+.lens-count { display: inline-block; }
+:root[data-motion="on"] .lens-count { animation: count-roll .38s var(--ease) 1; }
+@keyframes count-roll { from { opacity: 0; transform: translateY(-5px); } }
+
+/* ---- Live check: a scan line while routes answer, results arrive in turn ---- */
+.live-check-scan { position: relative; display: flex; align-items: center; gap: 10px; margin: 12px 0 0; padding: 12px 14px; overflow: hidden; border: 1px solid var(--line); color: var(--ink-dim); font-size: 12.5px; }
+.live-check-scan > i { position: absolute; left: 0; bottom: 0; width: 25%; height: 1px; background: linear-gradient(90deg, transparent, var(--signal), transparent); }
+:root[data-motion="on"] .live-check-scan > i { animation: scan 1.6s ease-in-out infinite; }
+@keyframes scan { from { transform: translateX(-100%); } to { transform: translateX(400%); } }
+:root[data-motion="on"] .connector-checks > div { animation: check-in .36s var(--ease) both; animation-delay: calc(var(--i, 0) * 45ms); }
+@keyframes check-in { from { opacity: 0; transform: translateX(-6px); } }
+.overview-skeleton { width: 100%; min-width: 0; }
+.overview-skeleton > * { min-width: 0; max-width: 100%; }
+.skeleton-title, .skeleton-mid { max-width: 100%; }
+.skeleton-lenses { overflow: hidden; }
+.skeleton-lenses i { flex: 0 1 96px; min-width: 40px; }
+.skeleton-frame { width: 100%; box-sizing: border-box; }
+.skeleton-routes { grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr)); }

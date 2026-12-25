@@ -179,7 +179,7 @@ def test_valid_structural_preflight_passes_without_live_access(tmp_path: Path) -
     result = run(environment, "predeploy")
     assert result["passed"] is True
     assert result["failureCount"] == 0
-    assert result["deferredCount"] == 19
+    assert result["deferredCount"] == 20
 
 
 def test_single_hostname_hub_and_mcp_routing_passes_coherence(tmp_path: Path) -> None:
@@ -595,5 +595,8 @@ def test_secret_inventory_is_explicit() -> None:
     assert "projectbrain_hub_service_token" in REQUIRED_SECRET_FILES
     assert "appops_hub_service_token" in REQUIRED_SECRET_FILES
     assert "stitch_api_key" in REQUIRED_SECRET_FILES
-    assert len(REQUIRED_SECRET_FILES) == 18
+    assert "devrunbook_hub_token" in REQUIRED_SECRET_FILES
+    # Compose fails on a missing secret source, so the worker's token file must exist.
+    assert "worker_gitea_token" in REQUIRED_SECRET_FILES
+    assert len(REQUIRED_SECRET_FILES) == 20
     assert GENERATED_SECRET_FILES == ("contextforge_api_token",)
